@@ -30,23 +30,26 @@ git clone https://github.com/vandenman/PDMPSamplersR.git /path/to/PDMPSamplersR
 docs/preview.sh /path/to/PDMPSamplersR
 ```
 
-This builds the reference and guides, checks the links, and starts VitePress.
-Open the local URL printed by the server. To build without starting a server,
-or preview an existing build:
+This builds the reference and guides if needed, checks the links after each
+build, and starts VitePress. Open the local URL printed by the server.
+Subsequent previews reuse the last successful build until documentation,
+package sources, or build configuration change. To force a rebuild, build
+without starting a server, or serve an existing build without checking it:
 
 ```sh
+docs/preview.sh --build
 docs/build.sh /path/to/PDMPSamplersR
 docs/preview.sh --no-build
 ```
 
 The scripts work from any working directory. Instead of passing the R source
-path each time, set `PDMPSAMPLERS_R_SOURCE`. By default they use the
-`r-package/` checkout at the repository root, as CI does.
+path each time, set `PDMPSAMPLERS_R_SOURCE`. By default, `docs/preview.sh`
+uses `${HOME}/github/rpkgs/PDMPSamplersR`. The build and example update
+scripts default to the `r-package/` checkout at the repository root, as CI does.
 Set `JULIA` or `RSCRIPT` to select a different executable if needed.
 
-Rebuild after changing Julia examples, docstrings, or R help files. Generated
-reference HTML is ignored by Git. The R package's `_pkgdown.yml` supplies its
-reference grouping.
+Generated reference HTML is ignored by Git. The R package's `_pkgdown.yml`
+supplies its reference grouping.
 
 ## Saved R example output
 

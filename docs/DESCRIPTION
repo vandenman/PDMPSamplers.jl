@@ -11,6 +11,7 @@ Imports:
     knitr,
     pkgdown,
     quarto,
+    rmarkdown,
     xml2
 Config/renv/profiles/examples/dependencies: brms, JuliaCall, Matrix, rappdirs
 Config/renv/profiles/examples/remotes: JuliaCall=Non-Contradiction/JuliaCall

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Build the site and start VitePress; --no-build serves an existing build.
+# Rebuild stale documentation and start VitePress.
 source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
 
+usage="Usage: docs/preview.sh [--build] [path/to/PDMPSamplersR] | --no-build"
 if [[ "${1:-}" == --no-build ]]; then
     shift
     if [[ $# -ne 0 || ! -f "$docs_dir/build/.documenter/index.md" ]]; then
@@ -10,10 +11,29 @@ if [[ "${1:-}" == --no-build ]]; then
     fi
 else
     if [[ "${1:-}" == --help ]]; then
-        echo "Usage: docs/preview.sh [path/to/PDMPSamplersR | --no-build]"
+        echo "$usage"
         exit 0
     fi
-    "$docs_dir/build.sh" "$@"
+    force_build=false
+    if [[ "${1:-}" == --build ]]; then
+        force_build=true
+        shift
+    fi
+    if [[ $# -gt 1 ]]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+    r_source="${1:-${PDMPSAMPLERS_R_SOURCE:-${HOME}/github/rpkgs/PDMPSamplersR}}"
+    if [[ "$force_build" == false && -s "$build_stamp" && -f "$r_source/DESCRIPTION" &&
+          -f "$docs_dir/build/.documenter/index.md" &&
+          -f "$docs_dir/build/.documenter/public/r-api/reference/index.html" &&
+          -f "$docs_dir/build/.documenter/public/r-api/search.json" ]] &&
+       fingerprint="$(docs_build_fingerprint "$r_source")" &&
+       [[ "$fingerprint" == "$(< "$build_stamp")" ]]; then
+        echo "Documentation build is up to date; starting preview."
+    else
+        "$docs_dir/build.sh" "$r_source"
+    fi
 fi
 exec "$julia" --project="$docs_dir" -e '
     using DocumenterVitepress
