@@ -5,6 +5,20 @@ using BridgeStan
 using Base.Libc.Libdl: dlsym, dlpath
 import PDMPSamplers: PDMPModel, FullGradient, _SupportBoundaryProbeError, _last_gradient_potential, _potential_available, _potential
 
+function PDMPSamplers.laplace_reference(sm::BridgeStan.StanModel;
+        x0=zeros(length(BridgeStan.param_unc_names(sm))), kwargs...)
+    PDMPSamplers.laplace_reference(x0;
+        logdensity_gradient=x -> BridgeStan.log_density_gradient(sm,x),
+        logdensity_hessian=x -> BridgeStan.log_density_hessian(sm,x), kwargs...)
+end
+
+function PDMPSamplers.AdaptiveBoomerang(sm::BridgeStan.StanModel;
+        x0=zeros(length(BridgeStan.param_unc_names(sm))), kwargs...)
+    PDMPSamplers.AdaptiveBoomerang(x0;
+        logdensity_gradient=x -> BridgeStan.log_density_gradient(sm,x),
+        logdensity_hessian=x -> BridgeStan.log_density_hessian(sm,x), kwargs...)
+end
+
 # ── FastBridgeStanModel ──────────────────────────────────────────────────────
 # Eliminates per-call overhead from BridgeStan: caches dlsym function pointers
 # and pre-allocates Ref{Float64}/Ref{Cstring} buffers that are reused across

@@ -451,6 +451,12 @@ components of scale times mass, and store the cumulative masses that
 """
 function total_residual_bound(envelope::AbstractResidualEnvelope, state, flow, t)
     scales = component_scales!(envelope.scales, envelope, state, flow, t)
+    return store_residual_masses!(envelope, scales)
+end
+
+# Closed-cell providers can reuse their certified scales without evaluating
+# pointwise geometry again. Keep the sum in the same order as draw_component.
+function store_residual_masses!(envelope::AbstractResidualEnvelope, scales)
     cumulative = 0.0
     @inbounds for component in eachindex(scales, envelope.totals)
         cumulative += scales[component] * envelope.totals[component]
@@ -634,8 +640,12 @@ function subsampling_selected_residual!(oracle::WithResidualStats, out,
     end
     return out
 end
+# Instrumenting a chain needs private scratch. Providers may share immutable
+# design data here. Explicit user copies still use the deep-copy path above.
+instrumented_envelope(e::AbstractResidualEnvelope) = deepcopy(e)
 function with_stats(cv::SubsampledControlVariate, stats::AbstractStatisticCounter)
     return _reconstruct_subsampling(cv;
+        envelope = instrumented_envelope(cv.envelope),
         deterministic_gradient! = WithStats(
             cv.deterministic_gradient!, stats, Val(:deterministic_gradient)),
         residual_oracle = WithResidualStats(cv.residual_oracle, stats))

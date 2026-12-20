@@ -79,11 +79,7 @@
                     online.batch_x2, online.batch_x4, online.batch_free)]
                 @test got[1] ≈ ref[1] atol = 1e-5
                 @test got[2] ≈ ref[2] atol = 1e-5
-                if harmonic
-                    @test all(isnan, got[3])
-                else
-                    @test got[3] ≈ ref[3] atol = 1e-4
-                end
+                @test got[3] ≈ ref[3] atol = 1e-4
                 @test got[4] ≈ ref[4] atol = 1e-5
                 # Without stored events the trajectory cannot be replayed;
                 # say so instead of replaying a path without events.
@@ -124,4 +120,26 @@
             end
         end
     end
+end
+
+@testset "Large fixed-duration subsampling defaults to bounded retained output" begin
+    d = 10_000
+    envelope = SeparableResidualEnvelope(ones(1,2),
+        (out,state,flow,t) -> fill!(out,0.0); certified_affine=true)
+    cv = SubsampledControlVariate((out,x) -> copyto!(out,x),
+        (out,x,subset,anchor) -> fill!(out,0.0), envelope, zeros(d), 1;
+        deterministic_hvp! = (out,x,v) -> copyto!(out,v))
+    m = PDMPModel(d,cv)
+    @test isnothing(PDMPSamplers._default_trace_storage(m,d-1,1.0,nothing))
+    @test isnothing(PDMPSamplers._default_trace_storage(m,d,1.0,FixedTimeCriterion(1.0)))
+    q = SkeletonPoint(zeros(d),ones(d))
+    run(;kwargs...) = only(pdmp_sample(q,ZigZag(d),m,GridThinningStrategy(),0.,.001;
+        seed=46,progress=false,kwargs...).traces)
+    small = run()
+    @test small isa PDMPSamplers.StreamingPDMPTrace
+    @test !small.write_events
+    @test sum(online_summaries(small).batch_time) ≈ .001
+    events = run(trace_storage=nothing)
+    @test !(events isa PDMPSamplers.StreamingPDMPTrace)
+    @test mean(small) ≈ mean(events)
 end

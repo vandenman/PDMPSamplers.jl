@@ -8,6 +8,7 @@ using DataStructures: PriorityQueue, dequeue_pair!, enqueue!
 import PDMats
 import SpecialFunctions
 import LogExpFunctions
+import Optim
 using IrrationalConstants: log2π
 
 import FillArrays
@@ -50,6 +51,7 @@ include("dependent_slabs.jl")
 include("dynamics/continuousdynamics.jl")
 include("dynamics/zigzag.jl")
 include("dynamics/bouncyparticle.jl")
+include("adaptation/reference_policy.jl")
 include("dynamics/boomerang.jl")
 include("dynamics/preconditioned.jl")
 include("dynamics/subsampling_trajectory_bounds.jl")
@@ -87,6 +89,10 @@ include("transforms.jl")
 include("estimators.jl")
 include("transformed_estimators.jl")
 include("adaptation/adaptation.jl")
+include("adaptation/block_reference.jl")
+include("adaptation/sparse_reference.jl")
+include("adaptation/relative_reference.jl")
+include("adaptation/laplace_reference.jl")
 include("stopping_criteria.jl")
 
 include("sampler_cache.jl")
@@ -94,6 +100,7 @@ include("support_boundary_runtime.jl")
 include("sampler_event_handling.jl")
 include("pdmp_sample.jl")
 include("chains.jl")
+include("boomerang_diagnostics.jl")
 
 export
     # Core types
@@ -136,6 +143,9 @@ export
     LowRankMutableBoomerang,
     LowRankPrecision,
     AdaptiveBoomerang,
+    laplace_reference,
+    LaplaceReference,
+    ReferenceAdaptation,
     PreconditionedDynamics,
     AbstractPreconditioner,
     DiagonalPreconditioner,
@@ -236,6 +246,7 @@ export
     first_event_time,
     last_event_time,
     ess,
+    boomerang_diagnostics,
     n_chains,
 
     # Support-boundary handling

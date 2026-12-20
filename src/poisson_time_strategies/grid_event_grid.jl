@@ -220,12 +220,20 @@ function _metric_scale_extrema(flow::DensePreconditionedZigZag)
     return minimum(diag_entries), maximum(diag_entries)
 end
 
-# Adaptive Boomerang stores the adapted Gaussian metric through the Cholesky
-# factor L of Γ.  Expose its diagonal range in the same summary field used by
-# the preconditioned linear flows.  This is queried only after warmup, so the
-# reduction is outside the sampling loop.
-function _metric_scale_extrema(flow::Union{Boomerang, MutableBoomerang})
-    flow.L === nothing && return (NaN, NaN)
-    diag_entries = diag(flow.L)
-    return minimum(diag_entries), maximum(diag_entries)
+# Inverse marginal standard deviations are invariant to the factor ordering.
+# These summaries are computed once at the phase boundary.
+function _metric_scale_extrema(flow::AnyBoomerang)
+    lo,hi = extrema(_reference_variances(flow))
+    inv(sqrt(hi)),inv(sqrt(lo))
+end
+
+function _reference_variances(flow::AnyBoomerang)
+    A = flow.ΣL
+    A isa Diagonal && return abs2.(A.diag)
+    vec(sum(abs2,A;dims=2))
+end
+
+function _reference_variances(flow::LowRankMutableBoomerang)
+    A = flow.Γ
+    copy(A.D) + abs2.(A.V)*A.Λ
 end

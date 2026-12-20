@@ -35,6 +35,7 @@ function _tangent_value_cell_bound(state, flow, alg, stats, left, right, probe)
     provider = alg.curvature_backend === :finite_difference || alg.exact_provider === nothing ?
         _grid_fd_provider(alg, stats) : alg.exact_provider
     construct_rate_bound_grid!(cell_bound, cell_state, flow, provider, nothing;
-        stats, probe_failure_handler=probe)
+        stats, probe_failure_handler=probe, rate_value_buf=alg.rate_value_buf,
+        rate_derivative_buf=alg.rate_derivative_buf)
     return cell_bound.Λ_vals[1]
 end

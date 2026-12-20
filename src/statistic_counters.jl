@@ -371,6 +371,10 @@ end
 end
 
 @counter_struct mutable struct RunSummaryCounter <: AbstractStatisticCounter
+    warmup_refreshment_events::Int
+    main_refreshment_events::Int
+    warmup_grid_bound_violations::Int
+    main_grid_bound_violations::Int
     warmup_events::Int
     main_events::Int
     warmup_elapsed_time::Float64
@@ -399,6 +403,10 @@ end
 
 @counter_ops RunSummaryCounter begin
     incval(
+        warmup_refreshment_events,
+        main_refreshment_events,
+        warmup_grid_bound_violations,
+        main_grid_bound_violations,
         warmup_events,
         main_events,
         warmup_elapsed_time,
@@ -575,6 +583,7 @@ end
     )
 
     get_sum(
+        grid_bound_violations,
         grid_horizon_hits,
         grid_acceptance_tests,
         grid_proposal_rejections,
@@ -974,6 +983,16 @@ end
 # Convenience type aliases for backward-compatible construction
 # ===========================================================================================
 
+# Keep bound violations visible even when expensive grid instrumentation is off.
+@counter_struct mutable struct GridViolationCounter <: AbstractStatisticCounter
+    grid_bound_violations::Int
+end
+@inline function _inc_counter_grid_bound_violations(c::GridViolationCounter)
+    c.grid_bound_violations += 1
+    nothing
+end
+@inline _get_counter_grid_bound_violations(c::GridViolationCounter) = c.grid_bound_violations
+
 @counter_bundle(
     StatisticCounter,
     BasicEventCounter,
@@ -982,6 +1001,7 @@ end
     RunSummaryCounter,
     SubsamplingPipelineCounter,
     SubsamplingPhaseCounter,
+    GridViolationCounter,
 )
 
 @counter_bundle(

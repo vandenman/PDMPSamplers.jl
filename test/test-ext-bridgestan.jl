@@ -118,6 +118,11 @@ else
 
             @testset "fast_log_density_gradient!" begin
                 sm_unit = BridgeStan.StanModel(stan_file, data_file)
+                ref = laplace_reference(sm_unit;strict=true)
+                @test ref.structure == :diagonal
+                @test ref.center ≈ μ
+                @test ref.precision ≈ I
+                @test AdaptiveBoomerang(sm_unit).Γ ≈ ref.precision
                 model_unit = PDMPModel(sm_unit; hvp=false)
                 out = zeros(d)
                 PDMPSamplers.compute_gradient!(model_unit.grad, x_test, out)

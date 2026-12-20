@@ -599,7 +599,7 @@ function _boundary_refresh_from_localization!(
     for _ in 1:opts.max_refresh_attempts
         _move_to_boundary_safe_point!(state, flow, ctx, safe_time)
 
-        refresh_velocity!(rng, state, flow)
+        _refresh_event!(rng, state, flow, cache)
         _inc_counter_support_boundary_refresh_attempts(stats)
 
         if _short_forward_probe_is_valid!(state_probe, state, model, flow, cache, probe_time)

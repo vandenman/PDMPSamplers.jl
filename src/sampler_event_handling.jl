@@ -185,7 +185,7 @@ function _handle_global_event_impl!(
             (time_ns() - _reflection_t0) * 1.0e-9)
 
     elseif event_type == :refresh
-        refresh_velocity!(rng, state, flow)
+        _refresh_event!(rng, state, flow, cache)
         needs_saving = true
         _inc_counter_refreshment_events(stats)
         (_is_sticky_loop_state(alg) && state isa StickyPDMPState) && _update_sticky_schedule_after_refresh!(rng, alg, state, flow)
@@ -222,6 +222,8 @@ function _handle_global_event_impl!(
     _check_sticky_times!(alg, state)
     # Preserve the sticky coordinate for typed output. The legacy dense trace
     # normalizes it to a full snapshot in `record_event!`.
+    # Keep the no-coordinate and coordinate returns as separate concrete tuples.
+    isnothing(saving_args) && return needs_saving, nothing
     return needs_saving, saving_args
 end
 

@@ -103,6 +103,25 @@ function _rng_seed(rng::Random.AbstractRNG, draw_i::Int)
     return seed
 end
 
+# Julia and brms share the same retention policy. Only brms needs snapshots.
+function _online_subsampling_storage(d, T; online_grid_spacing=NaN)
+    d >= 10_000 || return nothing
+    return StreamingTraceStorage(mktempdir(); buffer_events=8, write_events=false,
+        online_batches=32, online_duration=T, online_grid_spacing)
+end
+
+# Explicit trace_storage (including nothing) takes precedence. A custom
+# stopping rule may not have a known duration for dividing the run into batches.
+function _default_trace_storage(model, d, T, stop)
+    model.grad isa SubsampledControlVariate && isnothing(stop) && isfinite(T) && T > 0 ||
+        return nothing
+    storage = _online_subsampling_storage(d, T)
+    if !isnothing(storage)
+        @info "Using online summaries without event replay. Pass trace_storage=nothing to keep a full in-memory trace." dimension=d
+    end
+    return storage
+end
+
 """
     pdmp_sample(ξ₀, flow, model, alg, t₀=0.0, T=10_000, t_warmup=0.0;
                 stop=nothing, warmup_stop=nothing, n_chains=1, threaded=false,
@@ -142,7 +161,7 @@ function pdmp_sample(
     statistic_counter=StatisticCounter,
     initial_free::Union{Nothing,AbstractVector{Bool}}=nothing,
     initial_stored_velocity::Union{Nothing,AbstractVector{<:Real}}=nothing,
-    trace_storage::Union{Nothing,StreamingTraceStorage}=nothing,
+    trace_storage::Union{Nothing,StreamingTraceStorage}=_default_trace_storage(model, length(ξ₀.x), T, stop),
     observer::Union{Nothing,SamplerObserver}=nothing,
 )
     n_chains >= 1 || throw(ArgumentError("n_chains must be >= 1, got $n_chains"))
@@ -183,7 +202,8 @@ function pdmp_sample(
     statistic_counter=StatisticCounter,
     initial_free::Union{Nothing,AbstractVector{Bool}}=nothing,
     initial_stored_velocity::Union{Nothing,AbstractVector{<:Real}}=nothing,
-    trace_storage::Union{Nothing,StreamingTraceStorage}=nothing,
+    trace_storage::Union{Nothing,StreamingTraceStorage}=isempty(models) ? nothing :
+        _default_trace_storage(first(models), length(ξ₀.x), T, stop),
     observer::Union{Nothing,SamplerObserver}=nothing,
 )
     n_chains = length(models)
@@ -298,6 +318,10 @@ function _record_phase_stats!(
 )
     elapsed = (time_ns() - time_start) / 1e9
     if phase === :warmup
+        _inc_counter_warmup_refreshment_events(stats,
+            _get_counter_refreshment_events(stats) - grid_start.refreshes)
+        _inc_counter_warmup_grid_bound_violations(stats,
+            _get_counter_grid_bound_violations(stats) - grid_start.violations)
         _inc_counter_warmup_events(stats, _get_counter_reflections_events(stats) + _get_counter_refreshment_events(stats) + _get_counter_sticky_events(stats) - events_start)
         _inc_counter_warmup_gradient_calls(stats, _get_counter_∇f_calls(stats) - grad_start)
         _inc_counter_warmup_hessian_calls(stats, _get_counter_∇²f_calls(stats) - hess_start)
@@ -325,6 +349,10 @@ function _record_phase_stats!(
             _get_counter_subsampling_final_reflections(stats) - grid_start.subsampling_final_reflections)
         _inc_counter_warmup_elapsed_time(stats, elapsed)
     elseif phase === :main
+        _inc_counter_main_refreshment_events(stats,
+            _get_counter_refreshment_events(stats) - grid_start.refreshes)
+        _inc_counter_main_grid_bound_violations(stats,
+            _get_counter_grid_bound_violations(stats) - grid_start.violations)
         _inc_counter_main_events(stats, _get_counter_reflections_events(stats) + _get_counter_refreshment_events(stats) + _get_counter_sticky_events(stats) - events_start)
         _inc_counter_main_gradient_calls(stats, _get_counter_∇f_calls(stats) - grad_start)
         _inc_counter_main_hessian_calls(stats, _get_counter_∇²f_calls(stats) - hess_start)
@@ -380,6 +408,7 @@ function _run_phase!(
 ) where {FL<:ContinuousDynamics}
     initialize!(criterion, state, trace_manager, stats)
     begin_trace_phase!(trace_manager, state, flow, phase)
+    phase === :warmup && _start_reference!(adapter,state,flow)
     _observe_phase_start(observer, phase, state, model_, flow, alg_, cache)
 
     phase_events_start = _get_counter_reflections_events(stats) + _get_counter_refreshment_events(stats) + _get_counter_sticky_events(stats)
@@ -390,6 +419,8 @@ function _run_phase!(
     phase_fd_curvature_grad_start = _get_counter_fd_curvature_gradient_calls(stats)
     phase_potential_start = _get_counter_potential_calls(stats)
     phase_grid_start = (;
+        refreshes=_get_counter_refreshment_events(stats),
+        violations=_get_counter_grid_bound_violations(stats),
         endpoint_evaluations=_get_counter_grid_endpoint_evaluations(stats),
         endpoint_gradient_calls=_get_counter_grid_endpoint_gradient_calls(stats),
         endpoint_hessian_calls=_get_counter_grid_endpoint_hessian_calls(stats),
@@ -658,7 +689,7 @@ function _pdmp_sample_single(
 
     transition_start = time_ns()
     adapter_finish_start = time_ns()
-    did_adapt = finish_warmup!(adapter, state, flow, warmup_grad, trace_manager, stats)
+    did_adapt = _finish_adaptation!(rng,adapter, state, flow, warmup_grad, trace_manager, stats)
     scale_min, scale_max = _metric_scale_extrema(flow)
     free_time_min, free_time_max = _adaptation_free_time_extrema(adapter)
     _set_counter_final_metric_scale_min(stats, scale_min)
@@ -710,6 +741,9 @@ end
 function initialize_state(rng::Random.AbstractRNG, flow::ContinuousDynamics, model::PDMPModel, alg::PoissonTimeStrategy, t₀::Real, ξ₀::SkeletonPoint;
         statistic_counter=StatisticCounter, initial_free=nothing,
         initial_stored_velocity=nothing)
+    if requires_sticky_state(alg) && underlying_flow(flow) isa Union{BlockBoomerang,SparseBoomerang,RelativeBoomerang}
+        throw(ArgumentError("Block, sparse and relative Boomerang require a continuous target. Sticky transitions need velocity and reflection updates conditional on the free coordinates."))
+    end
     ξ = copy(ξ₀)
     t = t₀
     stats = statistic_counter()

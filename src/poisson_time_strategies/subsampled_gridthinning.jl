@@ -155,12 +155,22 @@ struct SubsamplingCandidateResult
     deterministic_actual::Float64
 end
 
-"""Evaluate one aggregate-accepted subsampling proposal without advancing the live state."""
-function _evaluate_subsampling_candidate!(rng::Random.AbstractRNG,
-        cv::SubsampledControlVariate, flow::ContinuousDynamics,
-        state::AbstractPDMPState, candidate::AbstractPDMPState, cache,
-        stats::AbstractStatisticCounter, violation_policy,
-        τ::Real, D::Real, B::Real)
+# A provider can reuse its last closed-cell certificate and refine a sampled
+# mark without constructing a candidate state. Only the grid sets this flag.
+grid_residual_screen(envelope, state, flow, t) =
+    (screening_residual_bound(envelope, state, flow, t), false)
+grid_mark_bound(envelope, state, flow, t, subset, scale, D, M) = M
+
+@inline function _draw_subsampling_mark!(rng, cv, D, B, stats)
+    _inc_counter_subset_draws(stats)
+    started = time_ns()
+    begin_subsampling_mark!(cv.residual_oracle)
+    roof = draw_subset!(rng, cv, D, B)
+    _inc_counter_subset_draw_seconds(stats, (time_ns() - started) * 1.0e-9)
+    return roof
+end
+
+@inline function _transport_subsampling_candidate!(candidate, state, τ, flow, stats)
     _copy_t0 = time_ns()
     copyto!(candidate, state)
     _inc_counter_candidate_state_copies(stats)
@@ -171,17 +181,34 @@ function _evaluate_subsampling_candidate!(rng::Random.AbstractRNG,
     _inc_counter_candidate_move_forwards(stats)
     _inc_counter_candidate_move_forward_seconds(stats,
         (time_ns() - _move_t0) * 1.0e-9)
+    return nothing
+end
+
+"""Evaluate one aggregate-accepted subsampling proposal without advancing the live state."""
+function _evaluate_subsampling_candidate!(rng::Random.AbstractRNG,
+        cv::SubsampledControlVariate, flow::ContinuousDynamics,
+        state::AbstractPDMPState, candidate::AbstractPDMPState, cache,
+        stats::AbstractStatisticCounter, violation_policy,
+        τ::Real, D::Real, B::Real, early::Bool=false)
     scale = _subsampling_scale(cv)
-    screening_token = residual_sampling_generation(cv.envelope, candidate)
-    reused_screen = reuse_screened_residual_sampling!(cv.envelope,
-        candidate, flow, 0.0, screening_token)
-    reused_screen || prepare_residual_sampling!(cv.envelope, candidate, flow, 0.0)
-    _inc_counter_subset_draws(stats)
-    _subset_t0 = time_ns()
-    begin_subsampling_mark!(cv.residual_oracle)
-    M_subset = draw_subset!(rng, cv, D, B)
-    _inc_counter_subset_draw_seconds(stats,
-        (time_ns() - _subset_t0) * 1.0e-9)
+    if early
+        roof = _draw_subsampling_mark!(rng, cv, D, B, stats)
+        started = time_ns()
+        M_subset = grid_mark_bound(cv.envelope,state,flow,τ,cv.subset,scale,D,roof)
+        _inc_counter_selected_subset_refinement_seconds(stats,(time_ns()-started)*1e-9)
+        _inc_counter_selected_subset_bound_evaluations(stats)
+        if iszero(M_subset) || rand(rng)*roof > M_subset
+            return SubsamplingCandidateResult(false,0.0)
+        end
+        _transport_subsampling_candidate!(candidate, state, τ, flow, stats)
+    else
+        _transport_subsampling_candidate!(candidate, state, τ, flow, stats)
+        screening_token = residual_sampling_generation(cv.envelope, candidate)
+        reused_screen = reuse_screened_residual_sampling!(cv.envelope,
+            candidate, flow, 0.0, screening_token)
+        reused_screen || prepare_residual_sampling!(cv.envelope, candidate, flow, 0.0)
+        M_subset = _draw_subsampling_mark!(rng, cv, D, B, stats)
+    end
     _refine_t0 = time_ns()
     _inc_counter_selected_subset_bound_evaluations(stats)
     residual_subset_bound = subsampling_residual_subset_bound(
@@ -423,6 +450,10 @@ end
     return (n_cells_bounded, deterministic_area)::Tuple{Int,Float64}
 end
 
+# A direct certificate may prepare path coefficients once, valid until the
+# next event or restart. Gradient evaluations still use the original model.
+prepare_subsampling_grid(provider, gradient, state, flow) = provider
+
 function _next_subsampled_event_time_with_provider!(rng::Random.AbstractRNG,
     provider,
     model::PDMPModel{<:SubsampledControlVariate}, flow::ContinuousDynamics,
@@ -448,14 +479,15 @@ function _next_subsampled_event_time_with_provider!(rng::Random.AbstractRNG,
         effective_horizon, horizon_event = _effective_grid_horizon(
             cv, alg.t_max[], τ_refresh, max_horizon, max_horizon_event)
         cumulative_exp = Random.randexp(rng)
-        modes = _grid_bound_modes(alg, state, flow, provider, stats)
+        _schedule_t0 = time_ns()
+        grid_provider = prepare_subsampling_grid(provider, cv.deterministic_gradient!, state, flow)
+        modes = _grid_bound_modes(alg, state, flow, grid_provider, stats)
         n_cells_bounded = 0
         deterministic_area = 0.0
-        _schedule_t0 = time_ns()
         _inc_counter_grid_schedule_builds(stats)
         n_cells_bounded, deterministic_area =
             _extend_subsampling_bound_to_budget!(cv, alg, state, flow,
-                provider, modes, stats, effective_horizon, cumulative_exp,
+                grid_provider, modes, stats, effective_horizon, cumulative_exp,
                 n_cells_bounded, deterministic_area)
         _inc_counter_grid_schedule_build_seconds(stats,
             (time_ns() - _schedule_t0) * 1.0e-9)
@@ -496,9 +528,9 @@ function _next_subsampled_event_time_with_provider!(rng::Random.AbstractRNG,
             D = joint ? 0.0 : pos(alg.pcb(τ_proposal))
             _inc_counter_pointwise_screen_evaluations(stats)
             _screen_t0 = time_ns()
-            B = joint ? joint_signed_active_mass!(
-                cv.envelope, state, τ_proposal) :
-                screening_residual_bound(cv.envelope, state, flow, τ_proposal)
+            B, early = joint ? (joint_signed_active_mass!(
+                cv.envelope, state, τ_proposal), false) :
+                grid_residual_screen(cv.envelope, state, flow, τ_proposal)
             _inc_counter_pointwise_screen_seconds(stats,
                 (time_ns() - _screen_t0) * 1.0e-9)
             if _subsampling_bound_violation(alg, stats, D + B, bar_M, :aggregate)
@@ -519,7 +551,7 @@ function _next_subsampled_event_time_with_provider!(rng::Random.AbstractRNG,
                     τ_proposal) :
                     _evaluate_subsampling_candidate!(rng, cv, flow, state,
                         alg.state_cache2, cache, stats, alg, τ_proposal,
-                        D, B)
+                        D, B, early)
                 if result === nothing
                     _shrink_grid_after_bound_violation!(alg, stats)
                     break
@@ -549,7 +581,7 @@ function _next_subsampled_event_time_with_provider!(rng::Random.AbstractRNG,
                         length(alg.pcb.Λ_vals), effective_horizon)
                 n_cells_bounded, deterministic_area =
                     _extend_subsampling_bound_to_budget!(cv, alg, state, flow,
-                        provider, modes, stats, effective_horizon,
+                        grid_provider, modes, stats, effective_horizon,
                         cumulative_exp, n_cells_bounded, deterministic_area)
             end
             _inc_counter_candidate_loop_iterations(stats)

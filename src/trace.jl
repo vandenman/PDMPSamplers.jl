@@ -267,8 +267,7 @@ each batch; per batch, the integrals of S and S² for S the number of free
 coordinates (the model size plus the constant number of non-sticky
 coordinates); per-coordinate sticky transition counts per batch; and
 position/free-mask snapshots on a regular physical-time grid. Memory is O(d · (batches + grid))
-and independent of the number of events. Fourth moments are available for
-linear flows only (NaN for Boomerang).
+and independent of the number of events.
 """
 mutable struct StreamingOnlineSummaries
     n_batches::Int
@@ -475,15 +474,27 @@ function stream_move!(x, velocity, free, elapsed, flow)
     return nothing
 end
 
-# Add the exact integrals of x, x² (and x⁴ for linear flows, when `sum_x4`
+# For h = a cos(t) + v sin(t), h² + h'² = r². Integrating the
+# derivative of h^(k-1) h' gives a recurrence for the k-th moment.
+@inline function _harmonic_integrals(a, v, m, dt, sn, cs)
+    h = a*cs + v*sn
+    u = v*cs - a*sn
+    r2 = a*a + v*v
+    i1 = a*sn + v*(1-cs)
+    i2 = (r2*dt + (a*a-v*v)*sn*cs)/2 + a*v*sn^2
+    i3 = (2r2*i1 + a^2*v - h^2*u)/3
+    i4 = (3r2*i2 + a^3*v - h^3*u)/4
+    (i1 + m*dt, i2 + 2m*i1 + m^2*dt,
+     i4 + 4m*i3 + 6m^2*i2 + 4m^3*i1 + m^4*dt)
+end
+
+# Add the exact integrals of x, x² (and x⁴ when `sum_x4`
 # is not `nothing`) over one flow interval of length `elapsed` that starts at
 # `x` with velocity `velocity`; frozen coordinates stay at their position.
 function _stream_add_interval_integrals!(sum_x, sum_x2, sum_x4, x, velocity,
         free, elapsed, base)
     if base isa AnyBoomerang
         sine, cosine = sincos(elapsed)
-        sine2 = sine * sine
-        sin2 = sin(2elapsed)
         @inbounds for i in eachindex(sum_x)
             x0 = x[i]
             if !free[i]
@@ -495,14 +506,10 @@ function _stream_add_interval_integrals!(sum_x, sum_x2, sum_x4, x, velocity,
             v = velocity[i]
             mean = base.μ[i]
             a = x0 - mean
-            omc = 1 - cosine
-            sum_x[i] += a * sine + v * omc + mean * elapsed
-            sum_x2[i] +=
-                a * a * (elapsed / 2 + sin2 / 4) +
-                v * v * (elapsed / 2 - sin2 / 4) +
-                mean * mean * elapsed + a * v * sine2 +
-                2a * mean * sine + 2v * mean * omc
-            sum_x4 === nothing || (sum_x4[i] = NaN)
+            i1,i2,i4 = _harmonic_integrals(a,v,mean,elapsed,sine,cosine)
+            sum_x[i] += i1
+            sum_x2[i] += i2
+            sum_x4 === nothing || (sum_x4[i] += i4)
         end
     else
         elapsed2 = elapsed * elapsed

@@ -199,6 +199,8 @@ PDMPSamplers._last_gradient_potential(probe::LastGradientPotentialProbe) = probe
         @test stats.∇²f_calls == 1
 
         grid_start = (;
+            refreshes=0,
+            violations=0,
             endpoint_evaluations=0,
             endpoint_gradient_calls=0,
             endpoint_hessian_calls=0,
@@ -214,10 +216,12 @@ PDMPSamplers._last_gradient_potential(probe::LastGradientPotentialProbe) = probe
             subsampling_final_reflections=0,
         )
         pipeline_start = PDMPSamplers._subsampling_pipeline_snapshot(stats)
+        PDMPSamplers._inc_counter_grid_bound_violations(stats)
         PDMPSamplers._record_phase_stats!(
             stats, :main, 0, 0, 0, 0, 0, 0, 0,
             grid_start, pipeline_start, time_ns())
         @test stats.main_gradient_calls == stats.∇f_calls
+        @test stats.main_grid_bound_violations == 1
         @test stats.main_hessian_calls == stats.∇²f_calls
         @test stats.main_full_gradient_calls == stats.full_gradient_calls
         @test stats.main_prior_gradient_calls == stats.prior_gradient_calls

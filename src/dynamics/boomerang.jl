@@ -8,20 +8,25 @@ struct Boomerang{U, T, S, LT} <: NonFactorizedDynamics
 end
 
 """
-    MutableBoomerang{U, T, S, LT} <: NonFactorizedDynamics
+    MutableBoomerang{U, T, S, LT, B, PL} <: NonFactorizedDynamics
 
 Mutable version of `Boomerang` for adaptation during warmup.
-Same fields as `Boomerang`.
+Includes chain-local scratch space for velocity refreshment.
 Created via the `AdaptiveBoomerang` convenience constructors.
 """
-mutable struct MutableBoomerang{U, T, S, LT} <: NonFactorizedDynamics
+mutable struct MutableBoomerang{U, T, S, LT, B, PL} <: NonFactorizedDynamics
     Γ::U
     μ::T
     λref::S
     const ρ::S
-    L::LT
+    L::PL  # nothing when precision operations use a specialized representation
     ΣL::LT
+    const refresh_buffer::B
+    const policy::Union{Nothing,ReferenceAdaptation}
 end
+
+MutableBoomerang(Γ, μ, λref, ρ, L, ΣL; policy=nothing) =
+    MutableBoomerang(Γ, μ, λref, ρ, L, ΣL, similar(μ, promote_type(eltype(μ), typeof(ρ))), policy)
 
 """
     AnyBoomerang
@@ -66,6 +71,8 @@ mutable struct LowRankPrecision{T<:Real}
     buf_d::Vector{T}       # length d
 end
 
+Base.copy(lrp::LowRankPrecision) = deepcopy(lrp)
+
 function LowRankPrecision(d::Int, r::Int)
     T = Float64
     LowRankPrecision{T}(
@@ -95,14 +102,14 @@ function lowrank_precompute!(lrp::LowRankPrecision)
     end
 
     # M = Λ⁻¹ + V'D⁻¹V (r × r)
-    M = zeros(r, r)
+    M = fill!(lrp.M_chol, 0.0)
     for i in 1:r
         M[i, i] = 1.0 / lrp.Λ[i]
     end
     mul!(M, lrp.V', lrp.DinvV, 1.0, 1.0)  # M += V' * DinvV
 
     # Store Cholesky factor
-    lrp.M_chol .= cholesky(Symmetric(M)).L
+    cholesky!(Symmetric(M, :L))
     return lrp
 end
 
@@ -205,16 +212,14 @@ function lowrank_sample!(rng::Random.AbstractRNG, θ::AbstractVector, lrp::LowRa
     mul!(θ, lrp.V, buf_r1, 1.0, 1.0)  # θ += V Λ^{1/2} ε₂
     return θ
 end
+
+# inv(Symmetric(Diagonal(...))) materializes a dense matrix.
+_boomerang_precision(Γ) = Symmetric(Γ)
+_boomerang_precision(Γ::Diagonal) = Γ
+
 function Boomerang(Γ, μ, λ = 0.1; ρ=0.0)
-    if Γ isa Diagonal
-        return Boomerang(Γ, μ, λ, ρ, cholesky(Symmetric(Γ)).L, cholesky(inv(Γ)).L)
-    elseif Γ isa PDMats.PDMat
-        invΓ = inv(Γ)
-        return Boomerang(Γ, μ, λ, ρ, cholesky(Γ).L, cholesky(invΓ).L)
-    else
-        Γs = Symmetric(Γ)
-        return Boomerang(Γs, μ, λ, ρ, cholesky(Γs).L, cholesky(inv(Γs)).L)
-    end
+    Q = Γ isa PDMats.PDMat ? Γ : _boomerang_precision(Γ)
+    return Boomerang(Q, μ, λ, ρ, cholesky(Q).L, cholesky(inv(Q)).L)
 end
 Boomerang(d::Integer) = Boomerang(I(d), zeros(d), 0.1)
 Boomerang(d::Integer, λref::Real) = Boomerang(I(d), zeros(d), λref)
@@ -227,17 +232,13 @@ function Base.copy(flow::MutableBoomerang)
     MutableBoomerang(
         copy(flow.Γ), copy(flow.μ), flow.λref, flow.ρ,
         flow.L === nothing ? nothing : copy(flow.L),
-        flow.ΣL === nothing ? nothing : copy(flow.ΣL)
+        flow.ΣL === nothing ? nothing : copy(flow.ΣL); policy=flow.policy
     )
 end
 
-function MutableBoomerang(Γ, μ, λ = 0.1; ρ=0.0)
-    if Γ isa Diagonal
-        return MutableBoomerang(Γ, μ, λ, ρ, cholesky(Symmetric(Γ)).L, cholesky(inv(Γ)).L)
-    else
-        Γs = Symmetric(Γ)
-        return MutableBoomerang(Γs, μ, λ, ρ, cholesky(Γs).L, cholesky(inv(Γs)).L)
-    end
+function MutableBoomerang(Γ, μ, λ = 0.1; ρ=0.0, policy=nothing)
+    Q = _boomerang_precision(Γ)
+    return MutableBoomerang(Q, μ, λ, ρ, cholesky(Q).L, cholesky(inv(Q)).L; policy)
 end
 
 """
@@ -284,34 +285,53 @@ function AdaptiveBoomerang(Γ, μ; λref=0.1, ρ=0.0)
     MutableBoomerang(Γ, μ, λref; ρ=ρ)
 end
 
-initialize_velocity(rng::Random.AbstractRNG, flow::AnyBoomerang, d::Integer) = refresh_velocity!(rng, Vector{Float64}(undef, d), flow)
+# The first draw has no previous velocity. Persistence applies only to refreshes.
+function initialize_velocity(rng::Random.AbstractRNG, flow::AnyBoomerang, d::Integer)
+    return _fresh_velocity!(rng, Vector{Float64}(undef, d), flow)
+end
+
+_fresh_velocity!(rng, θ, flow::AnyBoomerang) = ldiv!(flow.L', randn!(rng, θ))
+_refresh_buffer(flow::MutableBoomerang, θ) = flow.refresh_buffer
+_refresh_buffer(::Boomerang, θ) = similar(θ)
 
 # Boomerang-specific velocity refreshment (complete refresh from Gaussian)
 refresh_rate(flow::AnyBoomerang) = flow.λref
 refresh_velocity!(rng::Random.AbstractRNG, ξ::SkeletonPoint, flow::AnyBoomerang) = refresh_velocity!(rng, ξ.θ, flow)
 function refresh_velocity!(rng::Random.AbstractRNG, θ::AbstractVector, flow::AnyBoomerang)
-    if iszero(flow.ρ)
-        ldiv!(flow.L', randn!(rng, θ))
-    else
-        θ_fresh = similar(θ)
-        ldiv!(flow.L', randn!(rng, θ_fresh))
-        ρ = flow.ρ
-        θ .= ρ .* θ .+ sqrt(1 - ρ^2) .* θ_fresh
-    end
+    iszero(flow.ρ) && return _fresh_velocity!(rng, θ, flow)
+    _persistent_refresh!(rng, θ, flow, _refresh_buffer(flow, θ))
+end
+
+function _persistent_refresh!(rng, θ, flow, scratch)
+    _fresh_velocity!(rng, scratch, flow)
+    ρ = flow.ρ
+    θ .= ρ .* θ .+ sqrt(1 - ρ^2) .* scratch
     return θ
 end
+
+# Immutable flows can be shared across chains. Keep their temporary draw in the state cache.
+_refresh_event!(rng, state, flow, cache) = refresh_velocity!(rng, state, flow)
+function _refresh_event!(rng, state::PDMPState, flow::Boomerang, cache)
+    iszero(flow.ρ) && return refresh_velocity!(rng, state, flow)
+    _persistent_refresh!(rng, state.ξ.θ, flow, cache.tmp)
+end
+
 refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
     flow::AnyBoomerang) = draw_stratum_velocity!(rng, state, flow)
 
 reflect!(::Random.AbstractRNG, ξ::SkeletonPoint, ∇ϕ::AbstractVector, flow::AnyBoomerang, cache) = reflect!(ξ, ∇ϕ, flow, cache)
-function reflect!(ξ::SkeletonPoint, ∇ϕ::AbstractVector, flow::AnyBoomerang, cache)
-    θ = ξ.θ
-    z = cache.z
-    copyto!(z, ∇ϕ)
-    ldiv!(flow.L, z)
-    ldiv!(flow.L', z)
-    reflection_coeff = 2 * dot(θ, ∇ϕ) / dot(∇ϕ, z)
-    θ .-= reflection_coeff .* z
+function _covariance_mul!(out, flow::AnyBoomerang, g, tmp)
+    copyto!(out,g)
+    ldiv!(flow.L, out)
+    ldiv!(flow.L', out)
+end
+
+function reflect!(ξ::SkeletonPoint, g::AbstractVector, flow::AnyBoomerang, cache)
+    z = _covariance_mul!(cache.z, flow, g, hasproperty(cache,:tmp) ? cache.tmp : nothing)
+    denom = dot(g,z)
+    iszero(denom) && return nothing
+    c = 2dot(ξ.θ,g)/denom
+    ξ.θ .-= c .* z
     return nothing
 end
 
@@ -567,17 +587,7 @@ Used for method dispatch on low-rank Boomerang dynamics.
 """
 const LowRankMutableBoomerang = MutableBoomerang{<:LowRankPrecision}
 
-function refresh_velocity!(rng::Random.AbstractRNG, θ::AbstractVector, flow::LowRankMutableBoomerang)
-    if iszero(flow.ρ)
-        lowrank_sample!(rng, θ, flow.Γ)
-    else
-        θ_fresh = similar(θ)
-        lowrank_sample!(rng, θ_fresh, flow.Γ)
-        ρ = flow.ρ
-        θ .= ρ .* θ .+ sqrt(1 - ρ^2) .* θ_fresh
-    end
-    return θ
-end
+_fresh_velocity!(rng, θ, flow::LowRankMutableBoomerang) = lowrank_sample!(rng, θ, flow.Γ)
 
 refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
     flow::LowRankMutableBoomerang) = draw_stratum_velocity!(rng, state, flow)
@@ -587,14 +597,10 @@ refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
     flow::MutableBoomerang{U,T,S,LT}) where {U<:LowRankPrecision,T,S,LT<:Diagonal} =
     draw_stratum_velocity!(rng, state, flow)
 
-function reflect!(ξ::SkeletonPoint, ∇ϕ::AbstractVector, flow::LowRankMutableBoomerang, cache)
-    θ = ξ.θ
-    z = cache.z
-    copyto!(z, ∇ϕ)
-    lowrank_solve!(z, flow.Γ)  # z = Γ⁻¹ ∇ϕ = Σ ∇ϕ
-    reflection_coeff = 2 * dot(θ, ∇ϕ) / dot(∇ϕ, z)
-    θ .-= reflection_coeff .* z
-    return nothing
+function _covariance_mul!(out, flow::LowRankMutableBoomerang, g, tmp)
+    copyto!(out,g)
+    lowrank_solve!(out,flow.Γ)
+    out
 end
 
 function reflect!(state::StickyPDMPState, ∇ϕ::AbstractVector, flow::LowRankMutableBoomerang, cache)

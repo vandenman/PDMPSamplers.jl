@@ -248,8 +248,14 @@ function construct_rate_bound_grid!(
     chunk_size = max(2, _grid_rate_derivative_chunk_points())
     loaded_start = 0
     loaded_stop = -1
-    G = Matrix{Float64}(undef, n_channels, 0)
-    dG = similar(G)
+    capacity = min(chunk_size, n_time_cells - start_cell + 2)
+    if rate_value_buf === nothing || rate_derivative_buf === nothing
+        G = Matrix{Float64}(undef, n_channels, capacity)
+        dG = similar(G)
+    else
+        G, dG = _rate_derivative_scratch!(
+            rate_value_buf, rate_derivative_buf, n_channels, capacity)
+    end
 
     cumulative_integral = initial_integral
     N_evaluated = start_cell - 1
@@ -258,13 +264,6 @@ function construct_rate_bound_grid!(
             start_point = cell
             stop_point = min(n_time_cells + 1, max(cell + 1, cell + chunk_size - 1))
             n_points = stop_point - start_point + 1
-            if rate_value_buf === nothing || rate_derivative_buf === nothing
-                G = Matrix{Float64}(undef, n_channels, n_points)
-                dG = similar(G)
-            else
-                G, dG = _rate_derivative_scratch!(
-                    rate_value_buf, rate_derivative_buf, n_channels, n_points)
-            end
             stats !== nothing && (_inc_counter_grid_endpoint_derivative_calls(stats))
             stats !== nothing && (_inc_counter_grid_endpoint_derivative_points_loaded(stats, n_points))
             if probe_failure_handler isa GridBoundaryProbeHandler
@@ -293,8 +292,14 @@ function construct_rate_bound_grid!(
             end
             for point in start_point:stop_point
                 offset = point - start_point + 1
-                y_vals[point] = sum(pos(G[j, offset]) for j in 1:n_channels)
-                d_vals[point] = sum(ispositive(G[j, offset]) ? dG[j, offset] : 0.0 for j in 1:n_channels)
+                rate = slope = 0.0
+                @inbounds for j in 1:n_channels
+                    value = G[j, offset]
+                    rate += pos(value)
+                    slope += ispositive(value) ? dG[j, offset] : 0.0
+                end
+                y_vals[point] = rate
+                d_vals[point] = slope
             end
             loaded_start = start_point
             loaded_stop = stop_point

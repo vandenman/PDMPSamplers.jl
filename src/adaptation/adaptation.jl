@@ -81,22 +81,34 @@ function BoomerangAdaptationOptions(; sticky_aware::Bool=true,
         center_nonstickable, adapt_stickable_scales, floor_fraction)
 end
 
+function _allowed_with_block(options::BoomerangAdaptationOptions,mask)
+    !isnothing(mask) && any(mask) && return false
+    defaults = BoomerangAdaptationOptions()
+    # Only refresh tuning is shared with the block adapter. Reject any other
+    # nondefault option, including fields added to the options type later.
+    for field in fieldnames(BoomerangAdaptationOptions)
+        field in (:adapt_refresh,:refresh_objective,:target_refresh_rate,:min_λref,:max_λref) && continue
+        isequal(getfield(options,field),getfield(defaults,field)) || return false
+    end
+    true
+end
+
 struct SequenceAdapter{T} <: AbstractAdapter
     adapters::T
 end
 
 function adapt!(rng::Random.AbstractRNG, seq::SequenceAdapter, state, flow, grad, trace_mgr; kwargs...)
-    for a in seq.adapters
+    # foreach specializes each element of a heterogeneous tuple.
+    foreach(seq.adapters) do a
         adapt!(rng, a, state, flow, grad, trace_mgr; kwargs...)
     end
 end
 
 function finish_warmup!(seq::SequenceAdapter, args...)
-    changed = false
-    for adapter in seq.adapters
-        changed |= finish_warmup!(adapter, args...)
+    # All adapters must finish, even if an earlier one changed the state.
+    return foldl(seq.adapters; init=false) do changed, adapter
+        changed | finish_warmup!(adapter, args...)
     end
-    return changed
 end
 
 adaptation_horizon(seq::SequenceAdapter, args...) =
@@ -659,9 +671,12 @@ mutable struct BoomerangAdapter{S, W, O} <: AbstractAdapter
     const can_stick::BitVector
     const initial_variance::Vector{Float64}
     const variance_floor::Vector{Float64}
+    const saved_center::Vector{Float64}
+    const fitted::Bool
 end
 
 function BoomerangAdapter(base_dt::Float64, t0::Float64, d::Integer; scheme::Symbol=:diagonal,
+    block_workspace=nothing, policy=nothing,
     options::BoomerangAdaptationOptions=BoomerangAdaptationOptions(),
     can_stick::Union{Nothing,AbstractVector{Bool}}=nothing,
     initial_variance::Union{Nothing,AbstractVector{<:Real}}=nothing,
@@ -671,7 +686,7 @@ function BoomerangAdapter(base_dt::Float64, t0::Float64, d::Integer; scheme::Sym
         "can_stick length $(length(stickable)) does not match dimension $d"))
     stats = WelfordBoomerangStats(d; fullrank=(scheme == :fullrank || scheme == :lowrank))
     needs_ws = scheme == :fullrank || scheme == :lowrank
-    ws = needs_ws ? FullrankWorkspace(d) : nothing
+    ws = needs_ws ? FullrankWorkspace(d) : block_workspace
     initial_var = isnothing(initial_variance) ? ones(Float64, d) :
         Float64.(initial_variance)
     length(initial_var) == d || throw(DimensionMismatch(
@@ -687,21 +702,26 @@ function BoomerangAdapter(base_dt::Float64, t0::Float64, d::Integer; scheme::Sym
         floor_mask[i] && (variance_floor[i] =
             options.initial_variance_floor_fraction * initial_var[i])
     end
+    saved_center = !isnothing(policy) && !policy.mean ? zeros(d) : Float64[]
     BoomerangAdapter(base_dt, t0, 0, scheme, stats, false, ws, options,
-        stickable, initial_var, variance_floor)
+        stickable, initial_var, variance_floor, saved_center, !isnothing(policy))
 end
 
 function adapt!(rng::Random.AbstractRNG, ad::BoomerangAdapter{<:WelfordBoomerangStats}, state, flow::MutableBoomerang, grad, trace_mgr; phase::Symbol=:warmup, kwargs...)
     ad.did_update = false
 
     if phase === :warmup
+        ad.scheme === :block && _block_segment!(ad.workspace, ad.stats, state, flow)
         _boomerang_stats_update!(ad.stats, state, flow)
     end
 
     dt_now = adapt_interval(ad.no_updates_done, ad.base_dt)
     if phase === :warmup && (state.t[] - ad.last_update >= dt_now)
+        preserve = !isempty(ad.saved_center)
+        preserve && copyto!(ad.saved_center,flow.μ)
         update_boomerang!(flow, ad.stats, Val(ad.scheme), ad.workspace,
             ad.options, ad.can_stick, ad.variance_floor)
+        preserve && copyto!(flow.μ,ad.saved_center)
         _invalidate_boundary_velocity_cache!(state)
         refresh_velocity!(rng, state, flow)
         _boomerang_stats_reset_start!(ad.stats, state)
@@ -1175,18 +1195,17 @@ function default_dynamics_adapter(flow::MutableBoomerang, precond_dt, t0, t_warm
     can_stick::Union{Nothing,AbstractVector{Bool}}=nothing,
     variance_floor_mask::Union{Nothing,AbstractVector{Bool}}=nothing)
     d = length(flow.μ)
-    if flow.Γ isa Diagonal
-        scheme = :diagonal
-    elseif flow.Γ isa LowRankPrecision
-        scheme = :lowrank
+    p = flow.policy
+    boom_adapter = if isnothing(p) || p.strategy === :empirical
+        _empirical_adapter(flow,precond_dt,t0,options,can_stick,variance_floor_mask)
+    elseif t_warmup<=0 || (!p.mean && p.strategy!==:lowrank)
+        NoAdaptation()
     else
-        scheme = :fullrank
+        !isnothing(can_stick) && any(can_stick) && throw(ArgumentError(
+            "Fitted mean and relative updates require a continuous target"))
+        ReferenceAdapter(d,p)
     end
-    boom_adapter = BoomerangAdapter(
-        Float64(precond_dt), Float64(t0), d; scheme, options, can_stick,
-        initial_variance=flow.Γ isa Diagonal ? 1.0 ./ diag(flow.Γ) : ones(d),
-        variance_floor_mask)
-    if t_warmup > 0 && options.adapt_refresh
+    if t_warmup > 0 && options.adapt_refresh && (isnothing(p) || p.refresh)
         λref_start = Float64(t0 + t_warmup * 0.5)
         λref_adapter = RefreshRateAdapter(Float64(precond_dt * 2), λref_start;
             min_λref=options.min_λref,
@@ -1196,4 +1215,27 @@ function default_dynamics_adapter(flow::MutableBoomerang, precond_dt, t0, t_warm
         return SequenceAdapter((boom_adapter, λref_adapter))
     end
     return boom_adapter
+end
+
+
+function _empirical_adapter(flow,precond_dt,t0,options,can_stick,variance_floor_mask)
+    d = length(flow.μ)
+    if flow.Γ isa Diagonal
+        scheme = :diagonal
+    elseif flow.Γ isa LowRankPrecision
+        scheme = :lowrank
+    elseif flow.Γ isa BlockPrecision
+        scheme = :block
+        _allowed_with_block(options,variance_floor_mask) ||
+            throw(ArgumentError("Block adaptation does not support diagonal or sticky adaptation options"))
+        !isnothing(can_stick) && any(can_stick) && throw(ArgumentError(
+            "Block adaptation currently requires a continuous target"))
+    else
+        scheme = :fullrank
+    end
+    BoomerangAdapter(
+        Float64(precond_dt), Float64(t0), d; scheme, options, can_stick,
+        policy=flow.policy, block_workspace=scheme === :block ? BlockMoments(flow) : nothing,
+        initial_variance=flow.Γ isa Diagonal ? 1.0 ./ diag(flow.Γ) : ones(d),
+        variance_floor_mask)
 end
