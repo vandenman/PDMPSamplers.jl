@@ -11,7 +11,8 @@ A sampler in PDMPSamplers.jl has three parts:
    subsampled gradients.
 
 This page gives rules of thumb for each choice. When in doubt, start with
-`AdaptiveBoomerang(d)` and `GridThinningStrategy()`, and run a warmup.
+`AdaptiveBoomerang(d)` and `GridThinningStrategy()` in Julia, or
+`adaptive_boomerang()` and `grid_thinning_strategy()` in R, and run a warmup.
 
 ## Dynamics
 
@@ -31,6 +32,10 @@ fewer gradient evaluations each unit of time costs. That makes it usually the
 most efficient choice, but only with a good reference. If you don't have one,
 use `AdaptiveBoomerang`, which estimates the mean and precision during warmup:
 
+:::tabs key:language
+
+== Julia
+
 ```@example choose
 using PDMPSamplers, Distributions, LinearAlgebra, ADTypes
 import ForwardDiff
@@ -49,6 +54,30 @@ flow = AdaptiveBoomerang(d; scheme=:fullrank)       # dense precision, O(d³) pe
 chains = pdmp_sample(d, flow, model, GridThinningStrategy(), 0.0, 10_000.0, 1_000.0; progress=false)
 round.(mean(chains); digits=2)
 ```
+
+== R
+
+```r
+library(PDMPSamplersR)
+
+# A strongly correlated 10-dimensional normal with mean 2
+d <- 10L
+Sigma <- outer(seq_len(d), seq_len(d), function(i, j) 0.9^abs(i - j))
+precision <- solve(Sigma)
+mu <- rep(2, d)
+neg_gradient <- function(x) drop(precision %*% (x - mu))
+
+model <- pdmp_model(d, neg_gradient, function(x) precision)
+flow <- adaptive_boomerang(d, scheme = "fullrank")
+# flow <- adaptive_boomerang(d)  # diagonal precision
+alg <- grid_thinning_strategy()
+
+result <- pdmp_sample(model, flow, alg, T = 10000, t_warmup = 1000,
+                      seed = 42, show_progress = FALSE)
+round(mean(result), digits = 2)
+```
+
+:::
 
 The diagonal scheme is cheapest per event; the dense scheme pays off when the
 posterior has strong correlations. On this target, the diagonal scheme needs

@@ -47,6 +47,11 @@ As the particle moves towards lower posterior density, the reflection rate is po
 Let's visualize the PDMPs.
 Suppose the target posterior is a bivariate normal distribution with correlation 0.7, zero mean, and unit variances.
 Each sampler runs for 15 time units from the same starting point and then we plot the trajectory.
+
+:::tabs key:language
+
+== Julia
+
 ```@example pdmp
 using PDMPSamplers, Distributions, LinearAlgebra, ADTypes
 import ForwardDiff
@@ -64,9 +69,45 @@ end
 
 paths = [sample_path(ZigZag(2), model, alg, x0, 15.0),
          sample_path(BouncyParticle(2, 0.5), model, alg, x0, 15.0),
-         sample_path(Boomerang(2, 0.5), model, alg, x0, 15.0)]
+         sample_path(Boomerang(2), model, alg, x0, 15.0)]
 nothing # hide
 ```
+
+== R
+
+```r
+library(PDMPSamplersR)
+
+Sigma <- matrix(c(1, 0.7, 0.7, 1), 2, 2)
+precision <- solve(Sigma)
+neg_gradient <- function(x) drop(precision %*% x)
+model <- pdmp_model(2, neg_gradient, function(x) precision)
+alg <- grid_thinning_strategy()
+x0 <- c(-1.5, 1.5)
+
+sample_path <- function(flow, model, alg, x0, T, seed = 1) {
+  result <- pdmp_sample(model, flow, alg, x0 = x0, T = T,
+                        seed = seed, show_progress = FALSE)
+  discretize(result, dt = 0.01)
+}
+
+flows <- list(ZigZag = zigzag(2),
+              BouncyParticle = bouncy_particle(2, refresh_rate = 0.5),
+              Boomerang = boomerang(2))
+paths <- lapply(flows, function(flow) sample_path(flow, model, alg, x0, 15))
+
+# Plot the paths using base R.
+old_par <- par(mfrow = c(1, 3))
+for (name in names(paths)) {
+  path <- paths[[name]]
+  plot(path[, 1], path[, 2], type = "l", asp = 1,
+       xlab = "x1", ylab = "x2", main = name)
+  points(path[1, 1], path[1, 2], pch = 19)
+}
+par(old_par)
+```
+
+:::
 
 Plot each path as a line, for example with Plots.jl:
 `plot(paths[1][:, 1], paths[1][:, 2])`. This page draws them with a small
@@ -143,10 +184,24 @@ We have
 
 For means, (co)variances and inclusion probabilities PDMPSamplers computes these integrals exactly, segment by segment.
 
+:::tabs key:language
+
+== Julia
+
 ```@example pdmp
 chains = pdmp_sample(2, ZigZag(2), model, alg, 0.0, 10_000.0; progress=false)
 (mean = mean(chains), cov = cov(chains))
 ```
+
+== R
+
+```r
+result <- pdmp_sample(model, zigzag(2), alg, T = 10000,
+                      seed = 42, show_progress = FALSE)
+list(mean = mean(result), cov = cov(result))
+```
+
+:::
 
 For plots or code that expect regular MCMC draws, we can discretize a PDMP trace by sampling the positions at regular times with `PDMPDiscretize(chains, dt)`. This was done in the figures above to show the three dynamics.
 However, this also allows for more complicated estimators of the posterior, say something that involves a nonlinear function of multiple parameters.
@@ -161,7 +216,7 @@ Many concepts from MCMC carry over to PDMPs, as shown below.
 | draws | the path; `PDMPDiscretize` gives draws at regular times |
 | proposal and accept/reject step | none; the particle only changes direction at events |
 | step size, number of leapfrog steps | none |
-| warmup / burn-in | warmup time (7th argument of `pdmp_sample`) |
+| warmup / burn-in | warmup time (7th argument of `pdmp_sample` in Julia, `t_warmup` in R) |
 | effective sample size | `ess(chains)`, computed from the path |
 
 ## Simulating the event times
@@ -196,6 +251,10 @@ inclusion probability.
 To illustrate this, below a sticky Zig-Zag samples a two-dimensional spike-and-slab posterior.
 The flat stretches on the dashed axes are periods where one coefficient is excluded.
 
+:::tabs key:language
+
+== Julia
+
 ```@example pdmp
 μ = [1.0, 0.4]
 slab = MvNormal(μ, I(2))
@@ -205,6 +264,23 @@ sticky_alg = Sticky(GridThinningStrategy(), κ)
 sticky_path = sample_path(ZigZag(2), sticky_model, sticky_alg, [1.5, 1.5], 25.0; seed=3)
 trajectory_svg([sticky_path], ["Sticky Zig-Zag"]; show_axes=true)
 ```
+
+== R
+
+```r
+slab_mean <- c(1, 0.4)
+sticky_gradient <- function(x) x - slab_mean
+sticky_model <- pdmp_model(2, sticky_gradient, function(x) diag(2))
+kappa <- dnorm(0, mean = slab_mean, sd = 1)
+sticky_alg <- sticky(grid_thinning_strategy(), kappa)
+sticky_path <- sample_path(zigzag(2), sticky_model, sticky_alg,
+                           c(1.5, 1.5), 25, seed = 3)
+plot(sticky_path[, 1], sticky_path[, 2], type = "l", asp = 1,
+     xlab = "x1", ylab = "x2", main = "Sticky Zig-Zag")
+abline(h = 0, v = 0, lty = 2, col = "grey")
+```
+
+:::
 
 The [Variable selection](variable-selection.md) tutorial covers this in
 detail.

@@ -6,6 +6,10 @@ Write the Stan model and the data to files, and pass the paths to
 `StanModel`. BridgeStan compiles the model the first time; this takes a
 minute.
 
+:::tabs key:language
+
+== Julia
+
 ```@example stan
 using PDMPSamplers, BridgeStan, Statistics
 
@@ -39,8 +43,42 @@ chains = pdmp_sample(d, BouncyParticle(d), model, GridThinningStrategy(), 0.0, 1
 nothing # hide
 ```
 
+== R
+
+```r
+library(PDMPSamplersR)
+
+stan_code <- "
+data {
+  int<lower=0> N;
+  vector[N] y;
+}
+parameters {
+  real mu;
+  real<lower=0> sigma;
+}
+model {
+  mu ~ normal(0, 1);
+  sigma ~ normal(0, 1);
+  y ~ normal(mu, sigma);
+}
+"
+model_file <- tempfile(fileext = ".stan")
+writeLines(stan_code, model_file)
+stan_data <- list(N = 5L, y = c(1.2, 1.5, 1.8, 1.1, 1.4))
+model <- stan_pdmp_model(model_file, stan_data)
+result <- pdmp_sample(model, bouncy_particle(), grid_thinning_strategy(),
+                      T = 10000, seed = 42, show_progress = FALSE)
+```
+
+:::
+
 `mean(chains)` is the mean of `mu` and `log(sigma)`. For results on the
 original scale, take draws from the path and constrain each with BridgeStan:
+
+:::tabs key:language
+
+== Julia
 
 ```@example stan
 draws = Matrix(PDMPDiscretize(chains, 1.0))
@@ -49,6 +87,19 @@ constrained = reduce(vcat, (param_constrain(stan_model, collect(row))' for row i
 param_names(stan_model)          # ["mu", "sigma"]
 mean(constrained; dims=1)
 ```
+
+== R
+
+```r
+stan_parameter_mapping(model_file, stan_data)
+draws <- discretize(result, dt = 1)
+constrained <- cbind(mu = draws[, 1], sigma = exp(draws[, 2]))
+colMeans(constrained)
+# Or integrate the transformed parameters along the continuous path.
+mean(result, transforms = list(identity_transform(), lower_transform(0)))
+```
+
+:::
 
 Gradients come from Stan's automatic differentiation. `GridThinningStrategy`
 also needs curvature along the path; by default this is computed from two

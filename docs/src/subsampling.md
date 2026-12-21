@@ -12,9 +12,13 @@ observation. Each event then costs ``m \ll N`` observations, and the sampler
 still targets the exact posterior.
 
 This page fits a logistic regression with 100 000 observations, using batches
-of 10.
+of 10. The two examples simulate data from the same model using their respective random number generators.
 
 ## Data
+
+:::tabs key:language
+
+== Julia
 
 ```@example sub
 using PDMPSamplers, LinearAlgebra, Random, Statistics
@@ -30,10 +34,32 @@ prior_precision = 0.01                       # β ~ N(0, 10²)
 nothing # hide
 ```
 
+== R
+
+```r
+library(PDMPSamplersR)
+library(brms)
+
+set.seed(1)
+N <- 100000L; d <- 5L
+X <- cbind(1, matrix(rnorm(N * (d - 1L)), N, d - 1L))
+colnames(X) <- paste0("x", 0:4)
+beta_true <- c(-0.5, 1, -0.5, 0.25, 0)
+y <- rbinom(N, 1, plogis(drop(X %*% beta_true)))
+prior_precision <- 0.01
+dat <- data.frame(y = y, X)
+```
+
+:::
+
 ## The control variate
 
 Subsampling needs a reference point ``\hat\beta`` (the *anchor*) close to the
 posterior mode. We find the mode with a few Newton steps:
+
+:::tabs key:language
+
+== Julia
 
 ```@example sub
 function full_gradient!(out, β)               # negative log posterior gradient
@@ -52,6 +78,25 @@ end
 β̂
 ```
 
+== R
+
+```r
+full_gradient <- function(beta) {
+  drop(crossprod(X, plogis(drop(X %*% beta)) - y)) + prior_precision * beta
+}
+
+beta_hat <- rep(0, d)
+for (i in seq_len(10)) {
+  g <- full_gradient(beta_hat)
+  p <- plogis(drop(X %*% beta_hat))
+  H <- crossprod(X, (p * (1 - p)) * X) + diag(prior_precision, d)
+  beta_hat <- beta_hat - drop(solve(H, g))
+}
+beta_hat
+```
+
+:::
+
 The gradient is split into a part that is cheap to evaluate exactly and a sum
 of small residuals, one per observation:
 
@@ -63,6 +108,10 @@ of small residuals, one per observation:
 where ``\sigma`` is the logistic function and ``\tau`` the prior precision.
 The sampler estimates the sum from a random batch. Near the mode the
 residuals are small, which keeps the estimate precise.
+
+:::tabs key:language
+
+== Julia
 
 ```@example sub
 anchor = copy(β̂)
@@ -82,6 +131,12 @@ end
 nothing # hide
 ```
 
+== R
+
+`brm_pdmp()` constructs the control variate automatically for supported regression models when `subsampling = brms_subsampling(...)` is supplied. The mode computed above is used for the Laplace comparison below.
+
+:::
+
 ## The envelope
 
 For thinning, the sampler needs a bound on each observation's contribution to
@@ -98,6 +153,10 @@ Along the path ``\beta + vt``, the last factor is at most
 ``\tfrac14\|x_i\|^2`` and this common scale. It also draws the batch with
 probabilities proportional to the weights.
 
+:::tabs key:language
+
+== Julia
+
 ```@example sub
 weights = reshape([0.25 * sum(abs2, view(X, i, :)) for i in 1:N], 1, :)
 
@@ -113,7 +172,17 @@ model = PDMPModel(d, cv)
 nothing # hide
 ```
 
+== R
+
+`brm_pdmp()` also constructs the rate envelope automatically for this logistic regression. See the R sampling tab below.
+
+:::
+
 ## Sampling
+
+:::tabs key:language
+
+== Julia
 
 ```@example sub
 flow = BouncyParticle(d, 1.0)
@@ -122,11 +191,39 @@ chains = pdmp_sample(copy(anchor), flow, model, GridThinningStrategy(), 0.0, 50.
 round.(ess(chains))
 ```
 
+== R
+
+In R, `brm_pdmp()` builds the control variate and envelope for you. It does
+this for Bernoulli and binomial regressions with a logit link, Poisson with a
+log link, Gaussian, and categorical models. Supply the number of observations per batch through `brms_subsampling()`.
+
+During warmup the anchor is moved `n_anchor_updates` times toward the region
+the sampler visits.
+
+```r
+fit <- brm_pdmp(
+  y ~ 0 + x0 + x1 + x2 + x3 + x4,
+  data = dat, family = bernoulli(),
+  prior = prior(normal(0, 10), class = "b"),
+  flow = bouncy_particle(), algorithm = grid_thinning_strategy(),
+  subsampling = brms_subsampling(10L, n_anchor_updates = 5L),
+  T = 50, t_warmup = 10,
+  seed = 42, show_progress = FALSE
+)
+round(drop(attr(fit, "pdmp_stats")$ct_ess))
+```
+
+:::
+
 The posterior is concentrated (standard deviations near 0.008), so 50 time
 units are many crossings of it.
 
-The sampler never evaluated the full gradient. It evaluated residuals for
-batches of 10 observations:
+The Julia sampler never evaluated the full gradient. It evaluated residuals for
+batches of 10 observations. The R example uses warmup to prepare anchors:
+
+:::tabs key:language
+
+== Julia
 
 ```@example sub
 trace, stats = chains[1]
@@ -135,17 +232,46 @@ trace, stats = chains[1]
  residual_batches = stats.residual_oracle_calls)
 ```
 
+== R
+
+```r
+stats <- attr(fit, "pdmp_stats")
+c(main_full_gradients = stats$main_full_gradient_calls,
+  observations_per_batch = 10,
+  residual_batches = stats$residual_oracle_calls)
+```
+
+:::
+
 ## Checking the answer
 
 With this many observations the posterior is close to normal, so the Laplace
 approximation (the normal at the mode, with covariance the inverse of the
 Hessian) is an accurate reference:
 
+:::tabs key:language
+
+== Julia
+
 ```@example sub
 p = logistic.(X * β̂)
 laplace_sd = sqrt.(diag(inv(X' * (p .* (1 .- p) .* X) + prior_precision * I)))
 round.([β̂ mean(chains) laplace_sd sqrt.(var(chains))]; digits=4)
 ```
+
+== R
+
+```r
+p <- plogis(drop(X %*% beta_hat))
+laplace_sd <- sqrt(diag(solve(
+  crossprod(X, (p * (1 - p)) * X) + diag(prior_precision, d)
+)))
+summary <- fixef(fit)[colnames(X), c("Estimate", "Est.Error")]
+round(cbind(beta_hat, summary[, "Estimate"], laplace_sd,
+            summary[, "Est.Error"]), digits = 4)
+```
+
+:::
 
 The columns are the mode, the posterior mean, and the standard deviations from
 the Laplace approximation and from the sampler.
@@ -190,34 +316,6 @@ model {
 1000 warmup and 1000 sampling iterations, default settings.
 
 :::
-
-## From R
-
-In R, `brm_pdmp()` builds the control variate and envelope for you. It does
-this for Bernoulli and binomial regressions with a logit link, Poisson with a
-log link, Gaussian, and categorical models. Set `subsample_size`:
-
-```r
-library(PDMPSamplersR)
-library(brms)
-
-set.seed(1)
-N <- 100000
-dat <- data.frame(x1 = rnorm(N), x2 = rnorm(N), x3 = rnorm(N), x4 = rnorm(N))
-dat$y <- rbinom(N, 1, plogis(-0.5 + dat$x1 - 0.5 * dat$x2 + 0.25 * dat$x3))
-
-fit <- brm_pdmp(
-  y ~ x1 + x2 + x3 + x4, data = dat, family = brms::bernoulli(),
-  prior = prior(normal(0, 10), class = "b"),
-  flow = "BouncyParticle",
-  subsample_size = 10,
-  T = 50, t_warmup = 10, n_anchor_updates = 5
-)
-fit
-```
-
-During warmup the anchor is moved `n_anchor_updates` times toward the region
-the sampler visits.
 
 ## When to subsample
 

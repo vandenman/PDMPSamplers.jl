@@ -2,6 +2,10 @@
 
 PDMPSamplers.jl samples Turing.jl models through DynamicPPL. Load both packages to enable the integration. Parameters are sampled on the unconstrained scale; transform constrained parameters before interpreting them.
 
+:::tabs key:language
+
+== Julia
+
 ```@example turing
 using PDMPSamplers, DynamicPPL, Distributions, ADTypes, Statistics
 import ForwardDiff
@@ -25,8 +29,30 @@ chains = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(), 0.0, 10_000.0;
 nothing # hide
 ```
 
+== R
+
+```r
+library(PDMPSamplersR)
+library(brms)
+
+normal_data <- data.frame(y = c(1.2, 1.5, 1.8, 1.1, 1.4), x0 = 1)
+priors <- prior(normal(0, 1), class = "b") +
+  prior(normal(0, 1), class = "sigma")
+fit <- brm_pdmp(
+  y ~ 0 + x0, data = normal_data, family = gaussian(), prior = priors,
+  flow = zigzag(), algorithm = grid_thinning_strategy(),
+  T = 10000, seed = 42, show_progress = FALSE
+)
+```
+
+:::
+
 The parameters are in the order of the model, on the unconstrained scale:
 here `μ` and `log(σ)`. Transform the draws back to interpret them:
+
+:::tabs key:language
+
+== Julia
 
 ```@example turing
 draws = Matrix(PDMPDiscretize(chains, 1.0))
@@ -35,38 +61,25 @@ draws = Matrix(PDMPDiscretize(chains, 1.0))
 (mean(μ_draws), mean(σ_draws))
 ```
 
+== R
+
+```r
+draws <- posterior::as_draws_matrix(fit)
+# brms already reports parameters on the original scale.
+c(mu = mean(draws[, "b_x0"]), sigma = mean(draws[, "sigma"]))
+```
+
+:::
+
 ## Regression with adaptive dynamics
 
 The same interface works with a regression model. Here
 `AdaptiveBoomerang` learns a reference distribution during warmup, then
 records two chains for the requested main run length.
 
-```julia
-using PDMPSamplers, DynamicPPL, Distributions, ADTypes, Statistics
-import ForwardDiff
+See the [shared regression example](../examples/regression.md) for the Turing.jl and brms code.
 
-x = collect(range(-2.0, 2.0; length=100))
-y = 1 .+ 0.8 .* x .+ 0.5 .* sin.(1:100)
-
-@model function regression(x, y)
-    α ~ Normal(0, 5)
-    β ~ Normal(0, 5)
-    σ ~ truncated(Normal(0, 5), 0, Inf)
-    for i in eachindex(y)
-        y[i] ~ Normal(α + β * x[i], σ)
-    end
-end
-
-model = PDMPModel(regression(x, y), ADTypes.AutoForwardDiff(); needs_hvp=true)
-d = model.d
-chains = pdmp_sample(d, AdaptiveBoomerang(d), model, GridThinningStrategy(),
-                     0.0, 10_000.0, 2_000.0;
-                     n_chains=2, seed=42, progress=false)
-mean(chains)  # α, β, and log(σ) on the unconstrained scale
-```
-
-This is a Julia workflow. For the separate R interface to brms, see
-[brms models](../r/brms.md).
+See [brms models](../r/brms.md) for the R interface.
 
 ### Automatic differentiation backends
 

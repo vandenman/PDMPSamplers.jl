@@ -14,6 +14,9 @@ docs/instantiate.sh
 
 This restores the R packages recorded in `docs/renv.lock` into
 `docs/renv/library` and instantiates the Julia documentation environment.
+It also installs the frontend dependencies from `docs/package-lock.json`
+using the Node runtime bundled with DocumenterVitepress. Builds and previews
+automatically restore the npm installation if the dependency files change.
 The renv bootstrap also installs locally. No R packages are installed into
 your user or system library.
 
@@ -33,14 +36,23 @@ docs/preview.sh /path/to/PDMPSamplersR
 This builds the reference and guides if needed, checks the links after each
 build, and starts VitePress. Open the local URL printed by the server.
 Subsequent previews reuse the last successful build until documentation,
-package sources, or build configuration change. To force a rebuild, build
-without starting a server, or serve an existing build without checking it:
+package sources, or build configuration change. On a rebuild, the R reference
+is reused if its inputs are unchanged. Named Julia `@example` sessions use
+cached outputs when their code, package sources, and dependencies are unchanged.
+Prose edits therefore only rebuild the guides. The local caches live in
+`docs/.cache/`.
+
+To rebuild everything, build without starting a server, or serve an existing
+build without checking it:
 
 ```sh
 docs/preview.sh --build
 docs/build.sh /path/to/PDMPSamplersR
 docs/preview.sh --no-build
 ```
+
+Use `docs/build.sh --force /path/to/PDMPSamplersR` to regenerate the reference
+and execute every Julia example without starting the preview server.
 
 The scripts work from any working directory. Instead of passing the R source
 path each time, set `PDMPSAMPLERS_R_SOURCE`. By default, `docs/preview.sh`
@@ -74,14 +86,17 @@ then run `renv::update()` and `renv::snapshot()`.
 
 ## Update dependencies
 
-To intentionally update the R and Julia documentation dependencies:
+To intentionally update the R, Julia and npm documentation dependencies:
 
 ```sh
 docs/update.sh
 ```
 
-Review and commit the changes to `docs/renv.lock` and any dependency
-declarations. Normal setup restores the lockfile without updating it.
+Review and commit the changes to `docs/renv.lock`, `docs/package-lock.json`
+and any dependency declarations. Normal setup restores the lockfiles without
+updating them. The npm overrides in `docs/package.json` keep the stable
+VitePress release on a patched Vite version and a compatible Nolebase UI
+release. To inspect npm advisories, run `npm audit` from `docs/`.
 
 ## Check examples
 

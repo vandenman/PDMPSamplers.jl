@@ -23,7 +23,7 @@ the same 2 × 2 slab covariance. An ordinary sticky sampler with independent
 release rates would give the wrong conditional prior when one cross-lagged
 coefficient is frozen; the dependent slab interface handles that change.
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -35,19 +35,16 @@ slab_mean <- c(0, 0)
 slab_cov <- matrix(c(0.20, 0.04, 0.04, 0.16), 2, 2)
 slab <- dense_gaussian_slab(slab_mean, slab_cov, coef = "cross_lagged")
 
-flows <- c("ZigZag", "BouncyParticle", "AdaptiveBoomerang")
+model <- stan_pdmp_model(model_file, data_file)
+alg <- aggregate_sticky(grid_thinning_strategy(N = 8L, t_max = 0.15),
+                        betabernoulli(1, 2), slab, can_stick = "cross_lagged")
+flows <- list(ZigZag = zigzag(), BouncyParticle = bouncy_particle(),
+              AdaptiveBoomerang = adaptive_boomerang())
+warmups <- c(0, 0, 0.4)
 fits <- setNames(lapply(seq_along(flows), function(i) {
-  flow <- flows[i]
-  pdmp_sample_from_stanmodel(
-    model_file, data_file, flow = flow,
-    algorithm = "GridThinningStrategy", T = 2,
-    t_warmup = if (flow == "AdaptiveBoomerang") 0.4 else 0,
-    grid_n = 8L, grid_t_max = 0.15,
-    sticky = TRUE, can_stick = "cross_lagged",
-    model_prior = betabernoulli(1, 2), slab_prior = slab,
-    seed = 610L + i, show_progress = FALSE
-  )
-}), flows)
+  pdmp_sample(model, flows[[i]], alg, T = 2, t_warmup = warmups[i],
+              seed = 610L + i, show_progress = FALSE)
+}), names(flows))
 
 lapply(fits, inclusion_probs)
 ```

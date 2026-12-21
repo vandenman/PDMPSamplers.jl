@@ -32,9 +32,14 @@ else
        [[ "$fingerprint" == "$(< "$build_stamp")" ]]; then
         echo "Documentation build is up to date; starting preview."
     else
-        "$docs_dir/build.sh" "$r_source"
+        if [[ "$force_build" == true ]]; then
+            "$docs_dir/build.sh" --force "$r_source"
+        else
+            "$docs_dir/build.sh" "$r_source"
+        fi
     fi
 fi
+docs_ensure_npm
 exec "$julia" --project="$docs_dir" -e '
     using DocumenterVitepress
     DocumenterVitepress.dev_docs(ARGS[1])

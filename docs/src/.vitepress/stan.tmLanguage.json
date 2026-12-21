@@ -1,0 +1,60 @@
+{
+  "name": "stan",
+  "scopeName": "source.stan",
+  "fileTypes": ["stan", "stanfunctions"],
+  "patterns": [
+    {
+      "name": "comment.line.double-slash.stan",
+      "match": "//.*$"
+    },
+    {
+      "name": "comment.block.stan",
+      "begin": "/\\*",
+      "end": "\\*/"
+    },
+    {
+      "name": "keyword.control.import.stan",
+      "match": "^\\s*#include\\b"
+    },
+    {
+      "name": "string.quoted.double.stan",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.stan", "match": "\\\\." }
+      ]
+    },
+    {
+      "name": "keyword.other.block.stan",
+      "match": "\\b(?:transformed\\s+data|transformed\\s+parameters|generated\\s+quantities|functions|data|parameters|model)\\b(?=\\s*\\{)"
+    },
+    {
+      "name": "storage.type.stan",
+      "match": "\\b(?:void|int|real|complex|array|tuple|data|vector|row_vector|matrix|complex_vector|complex_row_vector|complex_matrix|simplex|unit_vector|sum_to_zero_vector|sum_to_zero_matrix|ordered|positive_ordered|corr_matrix|cov_matrix|cholesky_factor_corr|cholesky_factor_cov)\\b"
+    },
+    {
+      "name": "keyword.control.stan",
+      "match": "\\b(?:if|else|for|in|while|break|continue|return)\\b"
+    },
+    {
+      "name": "keyword.other.constraint.stan",
+      "match": "\\b(?:lower|upper|offset|multiplier)(?=\\s*=)"
+    },
+    {
+      "name": "variable.language.stan",
+      "match": "\\btarget\\b"
+    },
+    {
+      "name": "constant.numeric.stan",
+      "match": "(?<![\\w.])(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?(?![\\w.])"
+    },
+    {
+      "name": "support.function.stan",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    {
+      "name": "keyword.operator.stan",
+      "match": "[+*/%<>=!&|^~?:.'-]"
+    }
+  ]
+}

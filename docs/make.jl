@@ -3,6 +3,7 @@ using PDMPSamplers
 
 include("check_example_outputs.jl")
 check_r_example_outputs()
+include("cache_examples.jl")
 
 isfile(joinpath(@__DIR__, "src", "public", "r-api", "reference", "index.html")) ||
     error("Build the R reference first: Rscript docs/build_r_reference.R /path/to/PDMPSamplersR")
@@ -21,6 +22,7 @@ makedocs(;
         "Dependent Slabs" => "dependent-slabs.md",
         "Choosing a Sampler" => "choosing-a-sampler.md",
         "Worked Examples" => [
+        "Gaussian regression with adaptive dynamics" => "examples/regression.md",
         "Stan targets and variable selection" => "examples/stan-workflows.md",
         "RI-CLPM with dependent slabs" => "examples/riclpm.md",
         "Ordinal MRF subsampling" => "examples/omrf.md",

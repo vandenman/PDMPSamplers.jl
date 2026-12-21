@@ -16,24 +16,12 @@ Later R sessions can load `PDMPSamplersR` and sample without repeating setup.
 
 ## Your first sampler
 
-This example targets a bivariate normal distribution. `pdmp_sample()` expects
+This example targets a bivariate normal distribution. `pdmp_model()` takes
 a function that returns the **negative gradient of the log density**. For a
 normal target with mean `mu` and covariance `Sigma`, that is
 `solve(Sigma) %*% (x - mu)`.
 
-```r
-mu <- c(1, -1)
-Sigma <- matrix(c(1, 0.5, 0.5, 2), 2, 2)
-Sigma_inv <- solve(Sigma)
-neg_gradient <- function(x) drop(Sigma_inv %*% (x - mu))
-
-result <- pdmp_sample(
-  neg_gradient, d = 2,
-  flow = "ZigZag", algorithm = "GridThinningStrategy",
-  T = 10000, seed = 42, show_progress = FALSE
-)
-mean(result)
-```
+Run the R manual tab in [Getting Started](../getting-started.md) for the complete example alongside the Julia implementation.
 
 `T` is the length of the main run in continuous-time units, not a number of
 draws. Set `t_warmup` when you need a separate warmup interval; only the main
