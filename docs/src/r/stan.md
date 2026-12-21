@@ -1,6 +1,6 @@
 # Stan models from R
 
-`stan_pdmp_model()` takes Stan source or an already compiled Stan model,
+`pdmp_model()` also accepts a path to Stan source or an already compiled Stan model,
 plus data as a list or a JSON file. Pass the model to `pdmp_sample()` with
 a flow and algorithm. PDMPSamplersR compiles Stan source through BridgeStan
 and runs the chosen PDMP sampler.
@@ -24,7 +24,7 @@ stan_file <- tempfile(fileext = ".stan")
 writeLines(stan_code, stan_file)
 stan_data <- list(N = 5L, y = c(1.2, 1.5, 1.8, 1.1, 1.4))
 
-model <- stan_pdmp_model(stan_file, stan_data)
+model <- pdmp_model(stan_file, stan_data)
 result <- pdmp_sample(model, zigzag(), grid_thinning_strategy(),
                       T = 10000, seed = 42, show_progress = FALSE)
 mean(result)
@@ -42,10 +42,9 @@ model { mu ~ normal(0, 2); y ~ normal(mu, 1); }
 """
 dir = mktempdir()
 stan_file = joinpath(dir, "normal.stan")
-data_file = joinpath(dir, "normal.json")
 write(stan_file, stan_code)
-write(data_file, """{"N":5,"y":[1.2,1.5,1.8,1.1,1.4]}""")
-stan_model = StanModel(stan_file, data_file)
+stan_data = """{"N":5,"y":[1.2,1.5,1.8,1.1,1.4]}"""
+stan_model = StanModel(stan_file, stan_data)
 model = PDMPModel(stan_model)
 result = pdmp_sample(model.d, ZigZag(model.d), model, GridThinningStrategy(),
                      0.0, 10_000.0; seed=42, progress=false)
@@ -74,7 +73,7 @@ and <a href="../r-api/reference/pdmp_sample.html" target="_self">sampling option
 ```
 
 The same help is available in R with
-`?PDMPSamplersR::stan_pdmp_model` and `?PDMPSamplersR::pdmp_sample`.
+`?PDMPSamplersR::pdmp_model` and `?PDMPSamplersR::pdmp_sample`.
 
 For paired R and Julia examples, continue with [Stan targets and variable
 selection](../examples/stan-workflows.md), the [RI-CLPM](../examples/riclpm.md),

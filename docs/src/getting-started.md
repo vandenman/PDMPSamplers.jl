@@ -82,11 +82,10 @@ model {
 
 dir = mktempdir()
 stan_file = joinpath(dir, "normal.stan")
-data_file = joinpath(dir, "data.json")
 write(stan_file, stan_code)
-write(data_file, """{"mu":[1,-1],"Sigma":[[1,0.5],[0.5,2]]}""")
+stan_data = (mu=[1.0, -1.0], Sigma=[1.0 0.5; 0.5 2.0])
 
-model = PDMPModel(StanModel(stan_file, data_file))
+model = PDMPModel(stan_file, stan_data)
 d = model.d
 flow = ZigZag(d)
 alg = GridThinningStrategy()
@@ -150,7 +149,7 @@ stan_data <- list(
   Sigma = matrix(c(1, 0.5, 0.5, 2), 2, 2)
 )
 
-model <- stan_pdmp_model(stan_file, stan_data)
+model <- pdmp_model(stan_file, stan_data)
 flow <- zigzag()
 alg <- grid_thinning_strategy()
 

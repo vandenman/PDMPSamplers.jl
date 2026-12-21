@@ -2,9 +2,10 @@
 
 PDMPSamplers.jl samples Stan targets through BridgeStan. Load both packages to enable the integration. Stan parameters are sampled on the unconstrained scale, so transform positive parameters before interpreting them.
 
-Write the Stan model and the data to files, and pass the paths to
-`StanModel`. BridgeStan compiles the model the first time; this takes a
-minute.
+Write the Stan model to a file and pass its path and data to `PDMPModel`.
+The data can be a named tuple, a dictionary, or a JSON file path. BridgeStan
+compiles the model the first time. The example below constructs a `StanModel`
+so its parameter names and transformations are also available.
 
 :::tabs key:language
 
@@ -31,11 +32,10 @@ model {
 
 dir = mktempdir()
 model_file = joinpath(dir, "normal.stan")
-data_file  = joinpath(dir, "normal.json")
 write(model_file, stan_code)
-write(data_file, """{"N": 5, "y": [1.2, 1.5, 1.8, 1.1, 1.4]}""")
+stan_data = """{"N": 5, "y": [1.2, 1.5, 1.8, 1.1, 1.4]}"""
 
-stan_model = StanModel(model_file, data_file)
+stan_model = StanModel(model_file, stan_data)
 model = PDMPModel(stan_model)
 
 d = model.d
@@ -66,7 +66,7 @@ model {
 model_file <- tempfile(fileext = ".stan")
 writeLines(stan_code, model_file)
 stan_data <- list(N = 5L, y = c(1.2, 1.5, 1.8, 1.1, 1.4))
-model <- stan_pdmp_model(model_file, stan_data)
+model <- pdmp_model(model_file, stan_data)
 result <- pdmp_sample(model, bouncy_particle(), grid_thinning_strategy(),
                       T = 10000, seed = 42, show_progress = FALSE)
 ```

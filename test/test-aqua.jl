@@ -6,7 +6,7 @@ using Aqua
   Aqua.test_all(
     PDMPSamplers;
     # ambiguities=(exclude=[SomePackage.some_function], broken=true),
-    # stale_deps=(ignore=[:SomePackage],),
+    stale_deps=(ignore=[:JSON],), # JSON is loaded only by the BridgeStan extension.
     # deps_compat=(ignore=[:SomeOtherPackage],),
     # piracies=false,
   )

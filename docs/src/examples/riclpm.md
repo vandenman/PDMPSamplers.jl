@@ -35,7 +35,7 @@ slab_mean <- c(0, 0)
 slab_cov <- matrix(c(0.20, 0.04, 0.04, 0.16), 2, 2)
 slab <- dense_gaussian_slab(slab_mean, slab_cov, coef = "cross_lagged")
 
-model <- stan_pdmp_model(model_file, data_file)
+model <- pdmp_model(model_file, data_file)
 alg <- aggregate_sticky(grid_thinning_strategy(N = 8L, t_max = 0.15),
                         betabernoulli(1, 2), slab, can_stick = "cross_lagged")
 flows <- list(ZigZag = zigzag(), BouncyParticle = bouncy_particle(),
@@ -68,7 +68,7 @@ can_stick[beta] .= true
 
 function sample_flow(flow, seed, warmup)
     # Construct a fresh target for each run: its active-face cache is mutable.
-    posterior = PDMPModel(StanModel(model_file, data_file))
+    posterior = PDMPModel(model_file, data_file)
     slab = DenseGaussianSlab(slab_mean, slab_cov, beta)
     prior = BetaBernoulliModelPrior(2, 1.0, 2.0)
     target = DependentSlabTarget(d, posterior.grad, slab, prior)

@@ -28,7 +28,7 @@ mu <- c(1, -1)
 Sigma <- matrix(c(1, 0.5, 0.5, 2), 2, 2)
 data <- list(N = 2L, mu = mu, sigma = Sigma)
 
-model <- stan_pdmp_model(model_file, data)
+model <- pdmp_model(model_file, data)
 flow <- zigzag()
 grid <- pdmp_sample(model, flow, grid_thinning_strategy(),
                     T = 10000, seed = 42, show_progress = FALSE)
@@ -53,11 +53,10 @@ model { x ~ multi_normal(mu, sigma); }
 """
 dir = mktempdir()
 model_file = joinpath(dir, "mvnormal.stan")
-data_file = joinpath(dir, "mvnormal.json")
 write(model_file, stan_code)
-write(data_file, """{"N":2,"mu":[1,-1],"sigma":[[1,0.5],[0.5,2]]}""")
+data = (N=2, mu=[1.0, -1.0], sigma=[1.0 0.5; 0.5 2.0])
 
-model = PDMPModel(StanModel(model_file, data_file))
+model = PDMPModel(model_file, data)
 d = model.d
 grid = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(),
                    0.0, 10_000.0; seed=42, progress=false)
@@ -102,7 +101,7 @@ slab_sd <- c(1, 1, 1)
 data <- list(N = 3L, mu = mu, sigma = diag(slab_sd^2))
 p <- c(0.7, 0.3, 0.5)
 
-model <- stan_pdmp_model(model_file, data)
+model <- pdmp_model(model_file, data)
 kappa <- p / (1 - p) * dnorm(0, mean = mu, sd = slab_sd)
 alg <- sticky(grid_thinning_strategy(), kappa)
 fit <- pdmp_sample(model, zigzag(), alg,
@@ -114,12 +113,11 @@ mean(fit)
 == Julia
 
 ```julia
-using PDMPSamplers, BridgeStan, Distributions, Statistics
+using PDMPSamplers, BridgeStan, Distributions, LinearAlgebra, Statistics
 μ = [0.7, 0.0, -0.4]
 model_file = "mvnormal.stan"
-data_file = joinpath(mktempdir(), "independent.json")
-write(data_file, """{"N":3,"mu":[0.7,0,-0.4],"sigma":[[1,0,0],[0,1,0],[0,0,1]]}""")
-model = PDMPModel(StanModel(model_file, data_file))
+data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
+model = PDMPModel(model_file, data)
 p = [0.7, 0.3, 0.5]
 κ = p ./ (1 .- p) .* [pdf(Normal(μ[i], 1), 0) for i in 1:3]
 fit = pdmp_sample(3, ZigZag(3), model,
@@ -149,7 +147,7 @@ model_file <- system.file("stan", "models", "mvnormal.stan",
                           package = "PDMPSamplersR")
 mu <- c(0.7, 0, -0.4)
 data <- list(N = 3L, mu = mu, sigma = diag(3))
-model <- stan_pdmp_model(model_file, data)
+model <- pdmp_model(model_file, data)
 alg <- sticky(grid_thinning_strategy(),
               model_prior = betabernoulli(1, 1),
               slab_density_at_zero = dnorm(0, mu, 1))
@@ -163,12 +161,11 @@ table(rowSums(draws != 0)) / nrow(draws)
 == Julia
 
 ```julia
-using PDMPSamplers, BridgeStan, Distributions
+using PDMPSamplers, BridgeStan, Distributions, LinearAlgebra
 μ = [0.7, 0.0, -0.4]
 model_file = "mvnormal.stan"
-data_file = joinpath(mktempdir(), "independent.json")
-write(data_file, """{"N":3,"mu":[0.7,0,-0.4],"sigma":[[1,0,0],[0,1,0],[0,0,1]]}""")
-model = PDMPModel(StanModel(model_file, data_file))
+data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
+model = PDMPModel(model_file, data)
 mpdfs = [pdf(Normal(μ[i], 1), 0) for i in 1:3]
 κ = BetaBernoulliKappa(1.0, 1.0, mpdfs, trues(3))
 fit = pdmp_sample(3, ZigZag(3), model,
@@ -208,7 +205,7 @@ Sigma <- matrix(c(1, 0.35, 0.35, 1.4), 2, 2)
 data <- list(N = 2L, mu = mu, sigma = Sigma)
 slab <- dense_gaussian_slab(mu, Sigma, coef = c("x.1", "x.2"))
 
-model <- stan_pdmp_model(model_file, data)
+model <- pdmp_model(model_file, data)
 alg <- aggregate_sticky(grid_thinning_strategy(), betabernoulli(1, 2),
                         slab, can_stick = c(TRUE, TRUE))
 fit <- pdmp_sample(model, zigzag(), alg,
@@ -268,7 +265,7 @@ library(PDMPSamplersR)
 model_file <- "logistic_regression.stan"
 data_file <- "logistic_regression_data.json"
 
-model <- stan_pdmp_model(model_file, data_file)
+model <- pdmp_model(model_file, data_file)
 kappa <- c(Inf, rep(dnorm(0, 0, 10), 4))
 alg <- sticky(grid_thinning_strategy(), kappa)
 fit <- pdmp_sample(model, zigzag(), alg,
@@ -282,7 +279,7 @@ cbind(mean = mean(fit), inclusion = inclusion_probs(fit))
 using PDMPSamplers, BridgeStan, Distributions, Statistics
 model_file = "logistic_regression.stan"
 data_file = "logistic_regression_data.json"
-model = PDMPModel(StanModel(model_file, data_file))
+model = PDMPModel(model_file, data_file)
 @assert model.d == 5
 κ = [Inf; fill(pdf(Normal(0, 10), 0), 4)]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false; trues(4)]))
@@ -316,7 +313,7 @@ library(PDMPSamplersR)
 model_file <- "ttest.stan"
 data_file <- "ttest_data.json"
 
-model <- stan_pdmp_model(model_file, data_file)
+model <- pdmp_model(model_file, data_file)
 kappa <- c(Inf, dcauchy(0, 0, 1), Inf)
 alg <- sticky(grid_thinning_strategy(), kappa)
 fit <- pdmp_sample(model, zigzag(), alg,
@@ -332,7 +329,7 @@ bayes_factor
 using PDMPSamplers, BridgeStan, Distributions
 model_file = "ttest.stan"
 data_file = "ttest_data.json"
-model = PDMPModel(StanModel(model_file, data_file))
+model = PDMPModel(model_file, data_file)
 @assert model.d == 3  # mu, delta, log(sigma) on the unconstrained scale
 κ = [Inf, pdf(Cauchy(0, 1), 0), Inf]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false, true, false]))

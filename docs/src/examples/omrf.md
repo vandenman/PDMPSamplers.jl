@@ -162,8 +162,8 @@ means relative to Monte Carlo error. Here is the corresponding fit code:
 slab <- dense_gaussian_slab(
   rep(0, 3), diag(rep(0.5^2, 3)), coef = "interactions_0"
 )
-model <- stan_pdmp_model(compiled, stan_data)
-subsampled_model <- stan_pdmp_model(compiled, stan_data, subsampling = subsampling)
+model <- pdmp_model(compiled, stan_data)
+subsampled_model <- pdmp_model(compiled, stan_data, subsampling = subsampling)
 flow <- zigzag()
 alg <- aggregate_sticky(grid_thinning_strategy(N = 15L, t_max = 0.5),
                         betabernoulli(1, 4), slab, can_stick = "interactions_0")
