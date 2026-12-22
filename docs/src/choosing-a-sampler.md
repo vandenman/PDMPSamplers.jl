@@ -50,8 +50,8 @@ flow = AdaptiveBoomerang(d; scheme=:fullrank)       # dense precision, O(d³) pe
 # flow = AdaptiveBoomerang(d)                       # diagonal precision
 # flow = AdaptiveBoomerang(d; scheme=:lowrank, rank=5)
 
-# the 7th argument is the warmup time
-chains = pdmp_sample(d, flow, model, GridThinningStrategy(), 0.0, 10_000.0, 1_000.0; progress=false)
+# Specify the warmup time with t_warmup.
+chains = pdmp_sample(model, flow, GridThinningStrategy(); T=10_000.0, t_warmup=1_000.0, progress=false)
 round.(mean(chains); digits=2)
 ```
 

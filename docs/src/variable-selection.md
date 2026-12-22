@@ -137,7 +137,7 @@ Wrap any Poisson-time strategy in `Sticky` in Julia or `sticky` in R and pass th
 alg = Sticky(GridThinningStrategy(), κ)
 flow = ZigZag(d)
 
-chains = pdmp_sample(zeros(d), flow, model, alg, 0.0, 20_000.0; progress=false)
+chains = pdmp_sample(model, flow, alg; x0=zeros(d), T=20_000.0, progress=false)
 nothing # hide
 ```
 

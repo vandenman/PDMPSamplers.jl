@@ -58,14 +58,14 @@ data = (N=2, mu=[1.0, -1.0], sigma=[1.0 0.5; 0.5 2.0])
 
 model = PDMPModel(model_file, data)
 d = model.d
-grid = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(),
-                   0.0, 10_000.0; seed=42, progress=false)
+grid = pdmp_sample(model, ZigZag(d), GridThinningStrategy();
+                   T=10_000.0, seed=42, progress=false)
 mean(grid)
 cov(grid)
 
-bounded = pdmp_sample(d, ZigZag(d), model,
-                      ThinningStrategy(GlobalBounds(5.0, d)),
-                      0.0, 10_000.0; seed=43, progress=false)
+bounded = pdmp_sample(model, ZigZag(d),
+                      ThinningStrategy(GlobalBounds(5.0, d));
+                      T=10_000.0, seed=43, progress=false)
 mean(bounded)
 ```
 
@@ -120,9 +120,9 @@ data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
 model = PDMPModel(model_file, data)
 p = [0.7, 0.3, 0.5]
 κ = p ./ (1 .- p) .* [pdf(Normal(μ[i], 1), 0) for i in 1:3]
-fit = pdmp_sample(3, ZigZag(3), model,
-                  Sticky(GridThinningStrategy(), κ),
-                  0.0, 20_000.0; seed=42, progress=false)
+fit = pdmp_sample(model, ZigZag(3),
+                  Sticky(GridThinningStrategy(), κ);
+                  T=20_000.0, seed=42, progress=false)
 inclusion_probs(fit)
 mean(fit)
 ```
@@ -168,9 +168,9 @@ data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
 model = PDMPModel(model_file, data)
 mpdfs = [pdf(Normal(μ[i], 1), 0) for i in 1:3]
 κ = BetaBernoulliKappa(1.0, 1.0, mpdfs, trues(3))
-fit = pdmp_sample(3, ZigZag(3), model,
-                  Sticky(GridThinningStrategy(), κ, trues(3)),
-                  0.0, 20_000.0; seed=43, progress=false)
+fit = pdmp_sample(model, ZigZag(3),
+                  Sticky(GridThinningStrategy(), κ, trues(3));
+                  T=20_000.0, seed=43, progress=false)
 inclusion_probs(fit)
 draws = Matrix(PDMPDiscretize(fit, 1.0))
 [count(==(k), vec(sum(draws .!= 0; dims=2))) / size(draws, 1) for k in 0:3]
@@ -233,7 +233,7 @@ model = PDMPModel(target)
 flow = ZigZag(2)
 clock = default_aggregate_unstick_clock(slab, prior, flow)
 alg = AggregateSticky(GridThinningStrategy(), clock, trues(2))
-fit = pdmp_sample(2, flow, model, alg, 0.0, 20_000.0;
+fit = pdmp_sample(model, flow, alg; T=20_000.0,
                   seed=42, progress=false)
 inclusion_probs(fit)
 draws = Matrix(PDMPDiscretize(fit, 1.0))
@@ -283,7 +283,7 @@ model = PDMPModel(model_file, data_file)
 @assert model.d == 5
 κ = [Inf; fill(pdf(Normal(0, 10), 0), 4)]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false; trues(4)]))
-fit = pdmp_sample(5, ZigZag(5), model, alg, 0.0, 20_000.0;
+fit = pdmp_sample(model, ZigZag(5), alg; T=20_000.0,
                   seed=42, progress=false)
 hcat(mean(fit), inclusion_probs(fit))
 ```
@@ -333,7 +333,7 @@ model = PDMPModel(model_file, data_file)
 @assert model.d == 3  # mu, delta, log(sigma) on the unconstrained scale
 κ = [Inf, pdf(Cauchy(0, 1), 0), Inf]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false, true, false]))
-fit = pdmp_sample(3, ZigZag(3), model, alg, 0.0, 100_000.0;
+fit = pdmp_sample(model, ZigZag(3), alg; T=100_000.0,
                   seed=42, progress=false)
 p_delta = inclusion_probs(fit)[2]
 bayes_factor = p_delta / (1 - p_delta)

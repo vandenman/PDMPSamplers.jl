@@ -46,8 +46,8 @@ write(stan_file, stan_code)
 stan_data = """{"N":5,"y":[1.2,1.5,1.8,1.1,1.4]}"""
 stan_model = StanModel(stan_file, stan_data)
 model = PDMPModel(stan_model)
-result = pdmp_sample(model.d, ZigZag(model.d), model, GridThinningStrategy(),
-                     0.0, 10_000.0; seed=42, progress=false)
+result = pdmp_sample(model, ZigZag(model.d), GridThinningStrategy();
+                     T=10_000.0, seed=42, progress=false)
 mean(result)
 param_unc_names(stan_model)
 ```

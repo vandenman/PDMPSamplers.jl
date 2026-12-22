@@ -25,7 +25,7 @@ turing_model = normal_model([1.2, 1.5, 1.8, 1.1, 1.4])
 model = PDMPModel(turing_model, ADTypes.AutoForwardDiff(); needs_hvp=true)
 
 d = model.d
-chains = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(), 0.0, 10_000.0; progress=false)
+chains = pdmp_sample(model, ZigZag(d), GridThinningStrategy(); T=10_000.0, progress=false)
 nothing # hide
 ```
 

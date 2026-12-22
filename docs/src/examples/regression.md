@@ -24,8 +24,8 @@ end
 
 model = PDMPModel(regression(x, y), ADTypes.AutoForwardDiff(); needs_hvp=true)
 d = model.d
-chains = pdmp_sample(d, AdaptiveBoomerang(d), model, GridThinningStrategy(),
-                     0.0, 10_000.0, 2_000.0;
+chains = pdmp_sample(model, AdaptiveBoomerang(d), GridThinningStrategy();
+                     T=10_000.0, t_warmup=2_000.0,
                      n_chains=2, seed=42, progress=false)
 transforms = [IdentityTransform(), IdentityTransform(), LowerBoundTransform(0.0)]
 mean(chains, transforms)  # α, β, and σ on the original scale

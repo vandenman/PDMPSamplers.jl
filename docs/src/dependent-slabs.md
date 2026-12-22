@@ -100,8 +100,9 @@ can_stick = BitVector([true, true, false])
 clock = default_aggregate_unstick_clock(slab, model_prior, flow)
 alg = AggregateSticky(GridThinningStrategy(), clock, can_stick)
 
-initial = SkeletonPoint([0.1, -0.1, 0.0], [1.0, -1.0, 1.0])   # position and velocity
-chains = pdmp_sample(initial, flow, model, alg, 0.0, 100.0; seed=42, progress=false)
+chains = pdmp_sample(model, flow, alg;
+                     x0=[0.1, -0.1, 0.0], theta0=[1.0, -1.0, 1.0],
+                     T=100.0, seed=42, progress=false)
 
 # Posterior inclusion probabilities of the beta coefficients
 inclusion_probs(chains)[beta]

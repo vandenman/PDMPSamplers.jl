@@ -39,7 +39,7 @@ stan_model = StanModel(model_file, stan_data)
 model = PDMPModel(stan_model)
 
 d = model.d
-chains = pdmp_sample(d, BouncyParticle(d), model, GridThinningStrategy(), 0.0, 10_000.0; progress=false)
+chains = pdmp_sample(model, BouncyParticle(d), GridThinningStrategy(); T=10_000.0, progress=false)
 nothing # hide
 ```
 

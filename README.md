@@ -59,7 +59,7 @@ flow = ZigZag(d)
 alg  = GridThinningStrategy()
 
 # Start at a random point and run from time 0 to time 10 000
-chains = pdmp_sample(d, flow, model, alg, 0.0, 10_000.0)
+chains = pdmp_sample(model, flow, alg; T=10_000.0)
 
 mean(chains)  # posterior mean, integrated along the trajectory
 ```

@@ -304,8 +304,8 @@ cv = SubsampledControlVariate(
 )
 model = PDMPModel(9, cv)
 flow = ZigZag(9)
-fit = pdmp_sample(copy(anchor), flow, model, GridThinningStrategy(),
-                  0.0, 300.0; seed=901, progress=false)
+fit = pdmp_sample(model, flow, GridThinningStrategy();
+                  x0=anchor, T=300.0, seed=901, progress=false)
 (mean = mean(fit), ess = ess(fit))
 ```
 
@@ -330,7 +330,7 @@ flow = ZigZag(9)
 clock = default_aggregate_unstick_clock(slab, prior, flow)
 can_stick = BitVector([falses(6); trues(3)])
 alg = AggregateSticky(GridThinningStrategy(), clock, can_stick)
-sticky_fit = pdmp_sample(9, flow, sticky_model, alg, 0.0, 300.0;
+sticky_fit = pdmp_sample(sticky_model, flow, alg; T=300.0,
                          seed=901, progress=false)
 inclusion_probs(sticky_fit)[beta]
 ```

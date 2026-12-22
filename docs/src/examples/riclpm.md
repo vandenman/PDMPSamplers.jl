@@ -76,7 +76,7 @@ function sample_flow(flow, seed, warmup)
     clock = default_aggregate_unstick_clock(slab, prior, flow)
     alg = AggregateSticky(GridThinningStrategy(N=8, t_max=0.15),
                           clock, can_stick)
-    pdmp_sample(d, flow, model, alg, 0.0, 2.0, warmup;
+    pdmp_sample(model, flow, alg; T=2.0, t_warmup=warmup,
                 seed, progress=false)
 end
 

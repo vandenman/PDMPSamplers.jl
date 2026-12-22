@@ -76,4 +76,36 @@
         @test result1.traces[1].times == result2.traces[1].times
         @test result1.traces[2].times == result2.traces[2].times
     end
+
+    @testset "Model-first sampling" begin
+        t0, T, t_warmup = 1.5, 10.0, 3.0
+        options = (; seed=42, progress=false)
+        cases = (
+            (d, (;)),
+            (x0, (; x0)),
+            (ξ0, (; x0, theta0=θ0)),
+            (SkeletonPoint(randn(PDMPSamplers.make_initial_rng(42, 1), d), θ0), (; theta0=θ0)),
+        )
+        for (start, initial) in cases
+            positional = pdmp_sample(start, flow, model, alg, t0, T, t_warmup; options...)
+            model_first = pdmp_sample(model, flow, alg; t0, T, t_warmup, initial..., options...)
+            @test positional.traces[1].times == model_first.traces[1].times
+            @test positional.traces[1].positions == model_first.traces[1].positions
+            @test positional.traces[1].velocities == model_first.traces[1].velocities
+        end
+
+        seeds = [11, 22]
+        positional = pdmp_sample(d, flow, model, alg, t0, T, t_warmup; seed=seeds, n_chains=2, progress=false)
+        model_first = pdmp_sample(model, flow, alg; t0, T, t_warmup, seed=seeds, n_chains=2, progress=false)
+        @test length(model_first) == 2
+        for i in 1:2
+            @test positional.traces[i].times == model_first.traces[i].times
+            @test positional.traces[i].positions == model_first.traces[i].positions
+            @test positional.traces[i].velocities == model_first.traces[i].velocities
+        end
+
+        @test_throws DimensionMismatch pdmp_sample(model, flow, alg; x0=zeros(d+1), T)
+        @test_throws DimensionMismatch pdmp_sample(model, flow, alg; theta0=zeros(d+1), T)
+        @test_throws ArgumentError pdmp_sample(model, flow, alg; seed=seeds, n_chains=1, T)
+    end
 end

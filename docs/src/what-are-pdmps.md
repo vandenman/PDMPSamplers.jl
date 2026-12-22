@@ -63,7 +63,7 @@ alg = GridThinningStrategy()
 x0 = [-1.5, 1.5]
 
 function sample_path(flow, model, alg, x0, T; seed=1)
-    chains = pdmp_sample(copy(x0), flow, model, alg, 0.0, T; seed=seed, progress=false)
+    chains = pdmp_sample(model, flow, alg; x0=x0, T=T, seed=seed, progress=false)
     return Matrix(PDMPDiscretize(chains, 0.01))   # one row per 0.01 time units
 end
 
@@ -189,7 +189,7 @@ For means, (co)variances and inclusion probabilities PDMPSamplers computes these
 == Julia
 
 ```@example pdmp
-chains = pdmp_sample(2, ZigZag(2), model, alg, 0.0, 10_000.0; progress=false)
+chains = pdmp_sample(model, ZigZag(2), alg; T=10_000.0, progress=false)
 (mean = mean(chains), cov = cov(chains))
 ```
 

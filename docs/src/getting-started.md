@@ -55,7 +55,7 @@ model = PDMPModel(d, FullGradient(neg_gradient!))
 
 flow = ZigZag(d)
 alg = GridThinningStrategy()
-chains = pdmp_sample(d, flow, model, alg, 0.0, 10_000.0;
+chains = pdmp_sample(model, flow, alg; T=10_000.0,
                      seed=42, progress=false)
 
 # Most statistics work out of the box: mean, std, var, cov, cor.
@@ -89,8 +89,7 @@ model = PDMPModel(stan_file, stan_data)
 d = model.d
 flow = ZigZag(d)
 alg = GridThinningStrategy()
-chains = pdmp_sample(d, flow, model, alg,
-                     0.0, 10_000.0; seed=42, progress=false)
+chains = pdmp_sample(model, flow, alg; T=10_000.0, seed=42, progress=false)
 
 (mean = mean(chains), cov = cov(chains))
 ```
@@ -204,7 +203,7 @@ Their estimates should be close to these values but vary due to sampling error.
 
 ## The parts of a call
 
-The function `pdmp_sample(start, flow, model, alg, t0, T)` in Julia and `pdmp_sample(model, flow, alg, x0 = ..., t0 = ..., T = ...)` in R have four ingredients.
+The function `pdmp_sample(model, flow, alg; x0, t0, T)` in Julia and `pdmp_sample(model, flow, alg, x0 = ..., t0 = ..., T = ...)` in R have four ingredients.
 
 - **The model** gives the sampler the gradient of the log posterior.
   In Julia, `LogDensity` takes the log density and gets gradients by automatic differentiation.
@@ -213,7 +212,7 @@ The function `pdmp_sample(start, flow, model, alg, t0, T)` in Julia and `pdmp_sa
   In R, `pdmp_model(d, neg_gradient)` takes a function `neg_gradient(x)` returning the negative gradient.
 - **The flow** is the dynamics: `ZigZag`, `BouncyParticle`, `Boomerang` and their variants in Julia, with corresponding constructors `zigzag()`, `bouncy_particle()` and `boomerang()` in R. See [Choosing a sampler](choosing-a-sampler.md).
 - **The algorithm** simulates the times at which the particle changes direction. `GridThinningStrategy()` in Julia and `grid_thinning_strategy()` in R work for most models.
-- **The initial values.** In Julia, pass either the dimension `d` to start at a random point, or a vector `x0`. In R, specify `x0` or let the sampler initialize it from the model dimension.
+- **The initial values.** In both languages, specify `x0` or let the sampler initialize it from the model dimension.
 
 `t0` is the starting time, and `T` is the length of the main run after warmup.
 With a warmup of `t_warmup`, the main run starts at `t0 + t_warmup` and ends at `t0 + t_warmup + T`.
@@ -304,7 +303,7 @@ Adaptive samplers such as `AdaptiveBoomerang` also tune themselves during the wa
 == Julia
 
 ```@example getting-started
-chains = pdmp_sample(d, flow, model, alg, 0.0, 10_000.0, 1_000.0; progress=false)
+chains = pdmp_sample(model, flow, alg; T=10_000.0, t_warmup=1_000.0, progress=false)
 mean(chains)
 ```
 
