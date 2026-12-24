@@ -109,7 +109,7 @@ end
         logdensity_hessian=x->(0.,9 .- x,ones(3,3)))
     @test shifted.structure===:identity
     @test shifted.center ≈ fill(9.,3)
-    @test AdaptiveBoomerang(shifted).policy.strategy===:empirical
+    @test AdaptiveBoomerang(shifted).policy.strategy===:fixed
     @test_throws ArgumentError laplace_reference([1.,2.,3.];
         logdensity_gradient=x->(-sum((1:3).*x.^2),-2 .* (1:3).*x),
         logdensity_hessian=x->error("unexpected Hessian evaluation"),maxiter=1,strict=true)

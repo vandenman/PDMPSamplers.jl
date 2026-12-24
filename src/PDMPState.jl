@@ -21,6 +21,19 @@ function Base.copyto!(dest::SkeletonPoint, src::SkeletonPoint)
 end
 
 
+# Separate from the boundary proposal scratch, which can temporarily describe
+# a different face while a release is being proposed.
+mutable struct FacePrecision
+    free::BitVector
+    indices::Vector{Int}
+    factor::Matrix{Float64}
+    input::Vector{Float64}
+    output::Vector{Float64}
+    tmp::Vector{Float64}
+    source::Any
+    generation::UInt
+end
+
 mutable struct BoundaryVelocityScratch
     active::Vector{Int}
     ΣAA::Matrix{Float64}
@@ -34,6 +47,8 @@ mutable struct BoundaryVelocityScratch
     canonical_signs::Vector{Float64}
     proposal_signs::Vector{Float64}
     factor_generation::UInt
+    face::Union{Nothing,FacePrecision}
+    reference_generation::UInt
 end
 
 # the U<: Real is so we can put a Dual number in there for ForwardDiff but it's not ideal though
@@ -60,7 +75,7 @@ function BoundaryVelocityScratch(d::Integer)
         false,
         zeros(d),
         zeros(d),
-        zero(UInt),
+        zero(UInt), nothing, zero(UInt),
     )
 end
 BoundaryVelocityScratch() = BoundaryVelocityScratch(0)
@@ -78,7 +93,7 @@ function Base.copy(s::BoundaryVelocityScratch)
         s.active_factor_valid,
         copy(s.canonical_signs),
         copy(s.proposal_signs),
-        s.factor_generation,
+        s.factor_generation, nothing, s.reference_generation,
     )
 end
 

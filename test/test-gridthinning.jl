@@ -842,7 +842,16 @@ end
         PDMPSamplers._compute_cell_bound!(Λ_vals, t_grid, y_vals, d_vals, 1)
         @test Λ_vals[1] >= max(y_vals[1], y_vals[2])
 
-        # Equal derivatives → use yᵢ directly
+        # A sticky Gaussian flight with an inflection inside this cell.
+        # Both endpoints have positive derivatives but the secant is negative.
+        left, right = .9437608580878338, .9406826366639923
+        dl, dr = .0058364483796835565, .005294137086049311
+        h = .25336191480827913
+        for (u,v,du,dv) in ((left,right,dl,dr),(right,left,-dr,-dl))
+            @test PDMPSamplers._tangent_intersection_bound(0.,h,u,v,du,dv) >= .943793366885961
+        end
+
+        # Parallel tangents
         d_vals2 = [1.0, 1.0]
         Λ_vals2 = [0.0]
         PDMPSamplers._compute_cell_bound!(Λ_vals2, t_grid, y_vals, d_vals2, 1)

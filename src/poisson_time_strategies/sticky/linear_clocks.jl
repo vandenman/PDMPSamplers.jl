@@ -111,13 +111,6 @@ const _VelocityPreservingLinearFlow = Union{
         D<:Union{ZigZag,BouncyParticle}},
 }
 
-# Diagonal Boomerang flows with the velocity-preserving sticky kernel. Their
-# orbits are not linear, so they get the thinning clock at the end of this file.
-const _VelocityPreservingBoomerang = Union{
-    Boomerang{U,T,S,LT} where {U,T,S,LT<:Diagonal},
-    MutableBoomerang{U,T,S,LT} where {U,T,S,LT<:Diagonal},
-}
-
 function _linear_gaussian_available_hazard(clock::LinearGaussianAggregateClock, flow::_VelocityPreservingLinearFlow, state::StickyPDMPState, can_stick::BitVector)
     cache, nactive = _prepare_linear_gaussian_cache!(clock, state, can_stick)
     _factor_linear_gaussian_active_block!(cache, nactive)

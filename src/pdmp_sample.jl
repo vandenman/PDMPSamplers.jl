@@ -137,7 +137,9 @@ If `warmup_stop === nothing`, warmup uses `FixedTimeCriterion(t_warmup)`.
 If `stop === nothing`, sampling uses `FixedTimeCriterion(T)`. All stopping
 criteria count from the start of their own phase, so with a data-driven
 `warmup_stop` the main run still lasts `T`.
-Provided criteria take precedence over time arguments.
+Provided criteria take precedence over time arguments. With a data-driven
+warmup stop, `t_warmup` sets the adaptation schedule only. If omitted or zero,
+the schedule uses the standard 100-time-unit horizon.
 
 Warmup runs first with adaptation enabled and writes to the warmup trace.
 Main sampling runs second with adaptation disabled and writes to the main trace.
@@ -594,6 +596,57 @@ _step_horizon(c::AdaptiveWarmupCriterion, state) =
     max(0.0, c.start_time + c.max_time - state.t[])
 _step_horizon(c::AnyCriterion, state) = minimum(child -> _step_horizon(child, state), c.criteria)
 
+"""
+    PDMPSamplers.StagedSelection([adapter]; fraction=0.5)
+
+Experimental Julia-only warmup schedule for a fresh `Sticky` or
+`AggregateSticky` chain. Pass it as the `adapter` keyword to `pdmp_sample`.
+Run the inner sampler with all coordinates active for `fraction` of a positive,
+fixed warmup duration. Fit the dynamics there using the supplied adapter or
+the flow's usual warmup adapter. Then freeze the fit, redraw the joint
+velocity and enable selection for the rest of warmup. Only the subsequent
+main phase contributes retained samples.
+
+The fraction must be strictly between zero and one. Explicit continuation
+masks and stored velocities are incompatible with this all-active start.
+This schedule enables continuous-only fits before selection. It has no
+established general accuracy advantage over starting selection immediately.
+"""
+struct StagedSelection{A<:AbstractAdapter} <: AbstractAdapter
+    adapter::A
+    fraction::Float64
+    function StagedSelection(adapter::A=NoAdaptation(); fraction::Real=0.5) where {A<:AbstractAdapter}
+        adapter isa StagedSelection && throw(ArgumentError("nested selection schedules"))
+        0 < Float64(fraction) < 1 || throw(ArgumentError("fraction must lie strictly between 0 and 1"))
+        new{A}(adapter,Float64(fraction))
+    end
+end
+
+_copy_adapter(a::StagedSelection) = StagedSelection(_copy_adapter(a.adapter); fraction=a.fraction)
+
+function _selection_split(schedule, alg, duration, criterion, initial_free, stored)
+    alg isa Union{Sticky,AggregateSticky} || throw(ArgumentError(
+        "StagedSelection requires Sticky or AggregateSticky"))
+    isnothing(criterion) || criterion isa FixedTimeCriterion || throw(ArgumentError(
+        "StagedSelection needs a fixed warmup duration"))
+    isnothing(initial_free) && isnothing(stored) || throw(ArgumentError(
+        "StagedSelection starts all coordinates active and cannot resume a sticky state"))
+    total = isnothing(criterion) ? duration : criterion.T
+    split = total * schedule.fraction
+    isfinite(total) && 0 < split < total || throw(ArgumentError(
+        "StagedSelection needs a positive finite warmup duration"))
+    split, total
+end
+
+# Providers that learn from exploration can return a fresh phase model here.
+_retained_target(model, trace, adapter) = model
+
+# Custom adapters may read the entire warmup path during finalization.
+_needs_warmup_events(::AbstractAdapter) = true
+_needs_warmup_events(::Union{NoAdaptation,ReferenceAdapter,BoomerangAdapter,RefreshRateAdapter}) = false
+_needs_warmup_events(seq::SequenceAdapter) = any(_needs_warmup_events, seq.adapters)
+
+
 function _pdmp_sample_single(
     rng::Random.AbstractRNG,
     ξ₀::SkeletonPoint, flow::FL, model::PDMPModel,
@@ -634,9 +687,23 @@ function _pdmp_sample_single(
     t_start = time_ns()
     initialization_allocated_start = Base.gc_bytes()
 
+    warmup_stop isa FixedTimeCriterion && (t_warmup = warmup_stop.T)
+    has_warmup = !isnothing(warmup_stop) || t_warmup > 0
+    staged = adapter isa StagedSelection
+    if staged
+        fit_time, t_warmup = _selection_split(adapter,alg,t_warmup,warmup_stop,
+            initial_free,initial_stored_velocity)
+        adapter = adapter.adapter
+        warmup_stop = nothing
+    else
+        fit_time = has_warmup && iszero(t_warmup) && !(warmup_stop isa FixedTimeCriterion) ?
+            100.0 : t_warmup
+    end
+    fit_alg = staged ? alg.alg : alg
+    warmup_model = has_warmup ? _warmup_target(adapter, flow, model, fit_alg) : model
     state, phase_model, phase_alg, phase_cache, stats = initialize_state(
-        rng, flow, model, alg, t₀, ξ₀;
-        statistic_counter, initial_free, initial_stored_velocity)
+        rng, flow, warmup_model, alg, t₀, ξ₀;
+        statistic_counter, initial_free, initial_stored_velocity, staged)
     installed_initial_state = PDMPTerminalState(state, flow)
 
     validate_state(state, flow, "at initialization")
@@ -652,12 +719,24 @@ function _pdmp_sample_single(
     # construction-time CV here lets anchor callbacks update shared providers
     # while leaving the live phase envelope stale.
     warmup_grad = phase_model.grad
+    if adapter isa CurvatureAdaptation
+        adapter = ReferenceAdapter(model.d, adapter)
+    end
+    # Even during the continuous fit, diagonal adaptation must respect
+    # future sticky faces. A short fit away from zero can otherwise produce
+    # tiny orbits that almost never reach the selection boundary.
+    mask_alg = staged && flow isa MutableBoomerang && flow.Γ isa Diagonal ? alg : fit_alg
     adapter = adapter isa NoAdaptation ? default_warmup_adapter(
-        flow, warmup_grad, t_warmup, t₀;
-        can_stick=_adaptation_can_stick(alg)) : adapter
+        flow, warmup_grad, fit_time, t₀;
+        can_stick=_adaptation_can_stick(mask_alg)) : adapter
 
     # Both durations are phase-local: the main run lasts T after the warmup ends.
-    warmup_criterion = _phase_criterion(warmup_stop, t_warmup)
+    if !isnothing(trace_storage) && !trace_storage.write_events &&
+            warmup_stop isa Union{Nothing,FixedTimeCriterion,EventCountCriterion} &&
+            !support_boundary_options.detect_boundaries && !_needs_warmup_events(adapter)
+        get_warmup_trace(trace_manager).write_events = false
+    end
+    warmup_criterion = _phase_criterion(warmup_stop, fit_time)
     stop_criterion = _phase_criterion(stop, T)
     boundary_policy = _boundary_policy(support_boundary_options)
 
@@ -676,19 +755,22 @@ function _pdmp_sample_single(
     _set_counter_initialization_allocated_bytes(
         stats, Float64(Base.gc_bytes() - initialization_allocated_start))
 
-    if !(isnothing(warmup_stop) && t_warmup_abs <= t₀)
+    if has_warmup
         warmup_phase_start = time_ns()
         _run_phase_for_policy!(rng, warmup_criterion, state, phase_model, flow, phase_alg, phase_cache,
             trace_manager, stats, health, :warmup, adapter, progress, prg, tstop, T_float,
-            progress_stops, boundary_policy, model, support_boundary_options;
+            progress_stops, boundary_policy, warmup_model, support_boundary_options;
             adaptation_grad=warmup_grad, observer)
-        finish_trace_phase!(trace_manager, state, flow, :warmup)
+        staged || finish_trace_phase!(trace_manager, state, flow, :warmup)
         _set_counter_warmup_phase_elapsed_time(
             stats, (time_ns() - warmup_phase_start) / 1e9)
     end
 
     transition_start = time_ns()
     adapter_finish_start = time_ns()
+    if has_warmup && state.t[] > t₀
+        model = _retained_target(model, get_warmup_trace(trace_manager), adapter)
+    end
     did_adapt = _finish_adaptation!(rng,adapter, state, flow, warmup_grad, trace_manager, stats)
     scale_min, scale_max = _metric_scale_extrema(flow)
     free_time_min, free_time_max = _adaptation_free_time_extrema(adapter)
@@ -704,7 +786,34 @@ function _pdmp_sample_single(
         stats, (time_ns() - adapter_finish_start) / 1e9)
     main_sampler_initialization_start = time_ns()
     main_sampler_initialization_allocated_start = Base.gc_bytes()
-    did_adapt && _reset_inner_grid!(phase_alg)
+    if staged
+        # The all-active mask stays attached to the trace, but the outer
+        # scheduler, proposal cache and active-set providers start afresh.
+        all(state.free) || error("selection changed during all-active warmup")
+        state.ξ.θ .= initialize_velocity(rng,flow,model.d)
+        _invalidate_boundary_velocity_cache!(state)
+        prepare_dynamics_adaptation_storage_boundary!(trace_manager,:warmup,state)
+        record_dynamics_adaptation!(trace_manager,state,flow,:warmup)
+        # Keep the live anchor and envelope together when the target is unchanged.
+        if warmup_model !== model
+            phase_model = with_stats(model, stats)
+        end
+        phase_alg, phase_cache = _phase_strategy(rng, flow, phase_model, alg, state, stats)
+        adapter = NoAdaptation()
+        _run_phase_for_policy!(rng, _phase_criterion(nothing,t_warmup-fit_time), state,
+            phase_model, flow, phase_alg, phase_cache, trace_manager, stats, health, :warmup,
+            adapter, progress, prg, tstop, T_float, progress_stops, boundary_policy,
+            model, support_boundary_options; observer)
+        finish_trace_phase!(trace_manager,state,flow,:warmup)
+        _set_counter_warmup_phase_elapsed_time(stats,(time_ns()-warmup_phase_start)/1e9)
+        transition_start = main_sampler_initialization_start = time_ns()
+        main_sampler_initialization_allocated_start = Base.gc_bytes()
+    elseif warmup_model !== model
+        phase_model, phase_alg, phase_cache = _initialize_phase(rng, flow, model, alg, state, stats)
+    elseif did_adapt
+        _reset_inner_grid!(phase_alg)
+        state isa StickyPDMPState && rebuild_sticky_schedule!(rng, phase_alg, state, flow)
+    end
     _set_counter_main_sampler_initialization_elapsed_time(
         stats, (time_ns() - main_sampler_initialization_start) / 1e9)
     _set_counter_main_sampler_initialization_allocated_bytes(stats,
@@ -740,9 +849,10 @@ end
 
 function initialize_state(rng::Random.AbstractRNG, flow::ContinuousDynamics, model::PDMPModel, alg::PoissonTimeStrategy, t₀::Real, ξ₀::SkeletonPoint;
         statistic_counter=StatisticCounter, initial_free=nothing,
-        initial_stored_velocity=nothing)
-    if requires_sticky_state(alg) && underlying_flow(flow) isa Union{BlockBoomerang,SparseBoomerang,RelativeBoomerang}
-        throw(ArgumentError("Block, sparse and relative Boomerang require a continuous target. Sticky transitions need velocity and reflection updates conditional on the free coordinates."))
+        initial_stored_velocity=nothing, staged=false)
+    if requires_sticky_state(alg) && flow isa PreconditionedDynamics &&
+            underlying_flow(flow) isa StructuredBoomerang
+        throw(ArgumentError("Structured sticky Boomerang requires an unwrapped reference"))
     end
     ξ = copy(ξ₀)
     t = t₀
@@ -762,9 +872,27 @@ function initialize_state(rng::Random.AbstractRNG, flow::ContinuousDynamics, mod
             throw(ArgumentError("sticky continuation state supplied to a non-sticky sampler"))
         PDMPState(t, ξ)
     end
+    if staged
+        # A conventional sticky start may have supplied zero velocity at
+        # zero. Redraw the joint velocity before activating those coordinates.
+        all(state.free) || (state.ξ.θ .= initialize_velocity(rng,flow,length(ξ)))
+        fill!(state.free,true)
+        set_active_set!(model,state.free)
+        alg = alg.alg
+    end
     initialize_flow_state!(state, flow)
-    cache = add_gradient_to_cache(initialize_cache(rng, flow, model.grad, alg, t, ξ), ξ)
-    model_ = with_stats(model, stats)
-    alg_ = _to_internal(alg, rng, flow, model_, state, cache, stats)
+    model_, alg_, cache = _initialize_phase(rng, flow, model, alg, state, stats)
     return state, model_, alg_, cache, stats
+end
+
+function _initialize_phase(rng, flow, model, alg, state, stats)
+    wrapped = with_stats(model, stats)
+    internal, cache = _phase_strategy(rng, flow, wrapped, alg, state, stats, model.grad)
+    return wrapped, internal, cache
+end
+
+function _phase_strategy(rng, flow, model, alg, state, stats, grad=model.grad)
+    ξ = state.ξ
+    cache = add_gradient_to_cache(initialize_cache(rng, flow, grad, alg, state.t[], ξ), ξ)
+    return _to_internal(alg, rng, flow, model, state, cache, stats), cache
 end

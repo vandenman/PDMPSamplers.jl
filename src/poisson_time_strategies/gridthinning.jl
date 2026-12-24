@@ -211,7 +211,8 @@ function _build_grid_adaptive_state(strat::GridThinningStrategy, state::S, flow:
     T = typeof(strat.t_max)
     state_cache = copy(state)
     state_cache2 = copy(state)
-    grad_provider = GradientProvider(state_cache.ξ.θ, flow, model.grad, cache)
+    grad_provider = GradientProvider(state_cache.ξ.θ, flow, model.grad, cache,
+        state isa StickyPDMPState && flow isa AnyBoomerang ? state : nothing)
     fd_buf = similar(state.ξ.x)
     fd_grad_buf = similar(state.ξ.x)
     fd_w_buf = similar(state.ξ.x)

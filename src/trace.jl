@@ -224,6 +224,10 @@ position/mask snapshots every `online_grid_spacing`, and writes them to
 the main phase writes no event chunks, so memory and disk use do not grow with
 the number of events; the online summaries are then its only retained output.
 
+With `write_events=false`, built-in Boomerang adapters use online warmup
+moments. Custom adapters, custom warmup stops and support boundary handling
+may still write warmup chunks for replay.
+
 With `online_warmup_batches > 0` the warmup phase accumulates the same batch
 integrals over that many equal batches (without snapshots) and writes them to
 `online_summaries.bin` in the warmup directory.
@@ -324,7 +328,8 @@ Event kinds stored in a streaming trace chunk, as returned in
   `STREAM_EVENT_DYNAMICS` replace every free velocity; the new effective
   velocities are column `full_slots[event]` of `full_effective_velocities`.
 - `STREAM_EVENT_REFLECT_COORD`, `STREAM_EVENT_FREEZE` and
-  `STREAM_EVENT_RELEASE` change the one coordinate `coordinates[event]`.
+  `STREAM_EVENT_RELEASE` update `coordinates[event]`. If a mask change also
+  redraws velocities, apply the positive `full_slots[event]` after that update.
 
 Part of the extension interface.
 """
@@ -430,8 +435,7 @@ function StreamingPDMPTrace(state::AbstractPDMPState, flow::ContinuousDynamics,
         warmup_end::Union{Nothing,Real}=nothing)
     directory = joinpath(storage.directory, String(prefix))
     mkpath(directory)
-    # Online summaries and event suppression apply to the retained phase only;
-    # warmup finalizers still read the warmup event stream.
+    # Keep warmup replay until the sampler resolves the adapter and stopping rule.
     is_main = warmup_end === nothing
     online = if is_main
         storage.online_batches > 0 ?
@@ -782,7 +786,7 @@ function flush_streaming_trace!(trace::StreamingPDMPTrace)
     n = buffer.n_events
     iszero(n) && return trace
     if !trace.write_events
-        # Online-only retained phase: events are observed, never persisted.
+        # Online-only phase: events are observed, never persisted.
         buffer.n_events = 0
         buffer.n_full = 0
         return trace
@@ -849,25 +853,15 @@ end
 end
 
 function _stream_record_full!(trace::StreamingPDMPTrace,
-        state::AbstractPDMPState, kind::UInt8)
+        state::AbstractPDMPState, kind::UInt8, coordinate::Integer=0)
+    _stream_record_coordinate!(trace, state, kind, coordinate)
     buffer = trace.buffer
-    buffer.n_events < length(buffer.times) || throw(ArgumentError(
-        "streaming trace buffer is full; prepare its storage boundary before the step"))
-    event = (buffer.n_events += 1)
     slot = (buffer.n_full += 1)
-    buffer.times[event] = state.t[]
-    buffer.kinds[event] = kind
-    buffer.coordinates[event] = 0
-    buffer.positions[event] = NaN
-    buffer.velocities[event] = NaN
-    buffer.stored_velocities[event] = NaN
-    buffer.full_slots[event] = slot
+    buffer.full_slots[buffer.n_events] = slot
     @inbounds for i in eachindex(state.ξ.θ)
         buffer.full_effective_velocities[i, slot] =
             _stream_effective_velocity(state, i)
     end
-    trace.physical_events += 1
-    trace.buffer_maximum = max(trace.buffer_maximum, buffer.n_events)
     return nothing
 end
 
@@ -880,9 +874,9 @@ function _stream_record_coordinate!(trace::StreamingPDMPTrace,
     buffer.times[event] = state.t[]
     buffer.kinds[event] = kind
     buffer.coordinates[event] = Int32(coordinate)
-    buffer.positions[event] = state.ξ.x[coordinate]
-    buffer.velocities[event] = state.ξ.θ[coordinate]
-    buffer.stored_velocities[event] = state isa StickyPDMPState ?
+    buffer.positions[event] = iszero(coordinate) ? NaN : state.ξ.x[coordinate]
+    buffer.velocities[event] = iszero(coordinate) ? NaN : state.ξ.θ[coordinate]
+    buffer.stored_velocities[event] = iszero(coordinate) ? NaN : state isa StickyPDMPState ?
         state.stored_velocity[coordinate] : 0.0
     buffer.full_slots[event] = 0
     trace.physical_events += 1
@@ -930,6 +924,9 @@ function _record_streaming_event!(trace::StreamingPDMPTrace,
         coordinate = Int(args)
         kind = state isa StickyPDMPState && state.free[coordinate] ?
             STREAM_EVENT_RELEASE : STREAM_EVENT_FREEZE
+        if !_velocity_preserving_sticky(flow)
+            return _stream_record_full!(trace, state, kind, coordinate)
+        end
         return _stream_record_coordinate!(trace, state, kind, coordinate)
     elseif event_type === :reflect
         if args isa Integer
@@ -1191,28 +1188,27 @@ function stream_apply_event!(cursor::StreamingTraceCursor,
         chunk::LoadedStreamingChunk, event::Int)
     kind = chunk.kinds[event]
     coordinate = Int(chunk.coordinates[event])
-    if kind in (STREAM_EVENT_REFLECT_FULL, STREAM_EVENT_REFRESH,
-            STREAM_EVENT_DYNAMICS)
-        effective = view(chunk.full_effective_velocities, :,
-            Int(chunk.full_slots[event]))
-        @inbounds for i in eachindex(cursor.velocity)
-            if cursor.free[i]
-                cursor.velocity[i] = effective[i]
-                cursor.stored_velocity[i] = 0.0
-            else
-                cursor.velocity[i] = 0.0
-                cursor.stored_velocity[i] = effective[i]
-            end
-        end
-    elseif kind in (STREAM_EVENT_REFLECT_COORD, STREAM_EVENT_FREEZE,
+    if kind in (STREAM_EVENT_REFLECT_COORD, STREAM_EVENT_FREEZE,
             STREAM_EVENT_RELEASE)
         cursor.x[coordinate] = chunk.positions[event]
         cursor.velocity[coordinate] = chunk.velocities[event]
         cursor.stored_velocity[coordinate] = chunk.stored_velocities[event]
         kind === STREAM_EVENT_FREEZE && (cursor.free[coordinate] = false)
         kind === STREAM_EVENT_RELEASE && (cursor.free[coordinate] = true)
-    else
+        iszero(chunk.full_slots[event]) && return nothing
+    elseif !(kind in (STREAM_EVENT_REFLECT_FULL, STREAM_EVENT_REFRESH, STREAM_EVENT_DYNAMICS))
         throw(ArgumentError("unknown streaming trace event kind $kind"))
+    end
+    effective = view(chunk.full_effective_velocities, :,
+        Int(chunk.full_slots[event]))
+    @inbounds for i in eachindex(cursor.velocity)
+        if cursor.free[i]
+            cursor.velocity[i] = effective[i]
+            cursor.stored_velocity[i] = 0.0
+        else
+            cursor.velocity[i] = 0.0
+            cursor.stored_velocity[i] = effective[i]
+        end
     end
     return nothing
 end

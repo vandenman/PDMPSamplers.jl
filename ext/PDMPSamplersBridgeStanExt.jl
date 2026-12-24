@@ -5,19 +5,72 @@ using BridgeStan
 using Base.Libc.Libdl: dlsym, dlpath
 import PDMPSamplers: PDMPModel, FullGradient, _SupportBoundaryProbeError, _last_gradient_potential, _potential_available, _potential
 
-function PDMPSamplers.laplace_reference(sm::BridgeStan.StanModel;
-        x0=zeros(length(BridgeStan.param_unc_names(sm))), kwargs...)
-    PDMPSamplers.laplace_reference(x0;
-        logdensity_gradient=x -> BridgeStan.log_density_gradient(sm,x),
-        logdensity_hessian=x -> BridgeStan.log_density_hessian(sm,x), kwargs...)
+struct StanCurvature{T}
+    sm::BridgeStan.StanModel
+    probes::T
+    hvp::Symbol
 end
 
-function PDMPSamplers.AdaptiveBoomerang(sm::BridgeStan.StanModel;
-        x0=zeros(length(BridgeStan.param_unc_names(sm))), kwargs...)
-    PDMPSamplers.AdaptiveBoomerang(x0;
-        logdensity_gradient=x -> BridgeStan.log_density_gradient(sm,x),
-        logdensity_hessian=x -> BridgeStan.log_density_hessian(sm,x), kwargs...)
+function StanCurvature(sm; hessian_pattern=nothing, hvp=:bridgestan)
+    hvp in (:bridgestan, :finite_difference) || throw(ArgumentError("unknown HVP method $hvp"))
+    if isnothing(hessian_pattern)
+        hvp === :bridgestan || throw(ArgumentError("finite difference HVP requires hessian_pattern"))
+        return StanCurvature(sm, nothing, hvp)
+    end
+    # The pattern describes the whole unconstrained target, including priors.
+    # BridgeStan itself exposes no structural sparsity information.
+    plan = PDMPSamplers._BlockProbes(hessian_pattern, BridgeStan.param_unc_num(sm))
+    StanCurvature(sm, plan, hvp)
 end
+
+Base.copy(f::StanCurvature) = StanCurvature(
+    BridgeStan.StanModel(dlpath(f.sm.lib), f.sm.data, f.sm.seed; warn=false), f.probes, f.hvp)
+
+(f::StanCurvature{Nothing})(x) = last(BridgeStan.log_density_hessian(f.sm,x))
+
+function (f::StanCurvature)(x)
+    if f.hvp === :bridgestan
+        return PDMPSamplers._block_hessian(f.probes, x) do out, q, v
+            BridgeStan.log_density_hessian_vector_product!(f.sm, q, v, out)
+        end
+    end
+    point, minus = similar(x), similar(x)
+    scale = cbrt(eps(Float64))*max(1.,maximum(abs,x))
+    PDMPSamplers._block_hessian(f.probes, x) do out, q, v
+        h = scale / maximum(abs,v)
+        @. point = q + h*v
+        BridgeStan.log_density_gradient!(f.sm, point, out)
+        @. point = q - h*v
+        BridgeStan.log_density_gradient!(f.sm, point, minus)
+        @. out = (out - minus)/(2h)
+    end
+end
+
+function PDMPSamplers.CurvatureAdaptation(sm::BridgeStan.StanModel;
+        hessian_pattern=nothing, hvp=:bridgestan, kwargs...)
+    PDMPSamplers.CurvatureAdaptation(StanCurvature(sm; hessian_pattern, hvp); kwargs...)
+end
+
+function PDMPSamplers.initial_position(sm::BridgeStan.StanModel;
+        x0=zeros(BridgeStan.param_unc_num(sm)), kwargs...)
+    PDMPSamplers.initial_position(x0;
+        logdensity_gradient=x -> BridgeStan.log_density_gradient(sm,x), kwargs...)
+end
+
+function _stan_reference(build, sm; x0=zeros(BridgeStan.param_unc_num(sm)),
+        hessian_pattern=nothing, hvp=:bridgestan, kwargs...)
+    curvature = StanCurvature(sm; hessian_pattern, hvp)
+    gradient = x -> BridgeStan.log_density_gradient(sm,x)
+    hessian = isnothing(hessian_pattern) ? (x -> BridgeStan.log_density_hessian(sm,x)) :
+        (x -> (gradient(x)..., curvature(x)))
+    build(x0; logdensity_gradient=gradient, logdensity_hessian=hessian,
+        structural=!isnothing(hessian_pattern), kwargs...)
+end
+
+PDMPSamplers.laplace_reference(sm::BridgeStan.StanModel; kwargs...) =
+    _stan_reference(PDMPSamplers.laplace_reference, sm; kwargs...)
+PDMPSamplers.AdaptiveBoomerang(sm::BridgeStan.StanModel; kwargs...) =
+    _stan_reference(PDMPSamplers.AdaptiveBoomerang, sm; kwargs...)
 
 # ── FastBridgeStanModel ──────────────────────────────────────────────────────
 # Eliminates per-call overhead from BridgeStan: caches dlsym function pointers

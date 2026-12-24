@@ -48,6 +48,13 @@ end
 
 const BlockBoomerang = MutableBoomerang{BlockPrecision}
 
+function _identity_block_boomerang(d, λref, ρ)
+    Q = spdiagm(ones(d))
+    Γ = BlockPrecision(Q, [[j] for j in 1:d], Int[], 1.)
+    MutableBoomerang(Γ, zeros(d), Float64(λref), Float64(ρ), nothing, copy(Q);
+        policy=_fixed_warmup_policy())
+end
+
 function _block_boomerang(precision, center; prior_time=10.0, λref=0.1, ρ=0.0)
     n = length(center)
     size(precision)==(n,n) || throw(DimensionMismatch("reference precision"))

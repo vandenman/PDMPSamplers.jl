@@ -36,6 +36,13 @@ All Boomerang dynamics methods dispatch on this type.
 """
 const AnyBoomerang = Union{Boomerang, MutableBoomerang}
 
+# For mutable references the precision representation is authoritative.
+# Structured operators may store a placeholder in the factor field.
+const _VelocityPreservingBoomerang = Union{
+    Boomerang{U,T,S,LT} where {U,T,S,LT<:Diagonal},
+    MutableBoomerang{U,T,S,LT} where {U<:Diagonal,T,S,LT<:Diagonal},
+}
+
 # Log-linear Gaussian scale slabs have harmonic log scales along every
 # Boomerang flight, so Boomerang-family flows use the certified harmonic clock;
 # the generic three-argument fallback would otherwise select
@@ -52,22 +59,20 @@ default_aggregate_unstick_clock(provider::AbstractLogLinearIndependentGaussianSl
 Represents a precision matrix Γ = Σ⁻¹ via a low-rank covariance decomposition:
     Σ = D + V Λ V'
 where D is diagonal (d), V is d×r (eigenvectors), Λ is r (eigenvalues).
-All Γ-related operations (mul, solve, sample) use the Woodbury identity at O(dr) cost.
+Products, solves and draws cost O(dr) after O(dr²) setup.
 """
 mutable struct LowRankPrecision{T<:Real}
     D::Vector{T}           # d, diagonal part of Σ
     V::Matrix{T}           # d × r, eigenvectors of off-diagonal Σ
     Λ::Vector{T}           # r, eigenvalues (positive)
-    # Precomputed for Woodbury: Γz = D⁻¹z - D⁻¹V M⁻¹ V'D⁻¹z, M = Λ⁻¹ + V'D⁻¹V
-    Dinv::Vector{T}        # 1/D, length d
-    DinvV::Matrix{T}       # D⁻¹V, d × r
-    M_chol::Matrix{T}      # cholesky(M).L stored as Matrix for mutability, r × r
+    invpivot::Vector{T}    # inverse diagonal of the implicit covariance Cholesky
+    gain::Matrix{T}        # r × d, latent coefficients of each innovation
+    factor::Matrix{T}      # r × r, scratch for square-root updates
     # For sampling from N(0, Σ) = D^{1/2}ε₁ + V Λ^{1/2} ε₂
     Dsqrt::Vector{T}       # √D, length d
     Λsqrt::Vector{T}       # √Λ, length r
     # Buffers
     buf_r1::Vector{T}      # length r
-    buf_r2::Vector{T}      # length r
     buf_d::Vector{T}       # length d
 end
 
@@ -77,9 +82,9 @@ function LowRankPrecision(d::Int, r::Int)
     T = Float64
     LowRankPrecision{T}(
         ones(T, d), zeros(T, d, r), ones(T, r),
-        ones(T, d), zeros(T, d, r), Matrix{T}(I, r, r),
+        ones(T, d), zeros(T, r, d), zeros(T, r, r),
         ones(T, d), ones(T, r),
-        zeros(T, r), zeros(T, r), zeros(T, d),
+        zeros(T, r), zeros(T, d),
     )
 end
 
@@ -89,54 +94,74 @@ end
 Recompute derived quantities after D, V, Λ are updated.
 """
 function lowrank_precompute!(lrp::LowRankPrecision)
-    d = length(lrp.D)
-    r = length(lrp.Λ)
-
-    lrp.Dinv .= 1.0 ./ lrp.D
     lrp.Dsqrt .= sqrt.(lrp.D)
     lrp.Λsqrt .= sqrt.(lrp.Λ)
 
-    # DinvV = D⁻¹V
-    for j in 1:r, i in 1:d
-        lrp.DinvV[i, j] = lrp.Dinv[i] * lrp.V[i, j]
+    # Eliminate latent noise from [sqrt(D) V*sqrt(Λ)] one row at a time.
+    # After row i the remaining latent noise has factor F. Each rotation
+    # moves one component into pivot p and saves its latent loading in G.
+    # The resulting lower factor has L[i,j] = V[i,:]'G[:,j] for i > j.
+    F = fill!(lrp.factor, 0)
+    G = fill!(lrp.gain, 0)
+    r = eachindex(lrp.Λ)
+    for k in r
+        F[k,k] = lrp.Λsqrt[k]
     end
-
-    # M = Λ⁻¹ + V'D⁻¹V (r × r)
-    M = fill!(lrp.M_chol, 0.0)
-    for i in 1:r
-        M[i, i] = 1.0 / lrp.Λ[i]
+    for i in eachindex(lrp.D)
+        p = lrp.Dsqrt[i]
+        for j in r
+            b = zero(p)
+            for k in r
+                b += lrp.V[i,k] * F[k,j]
+            end
+            iszero(b) && continue
+            h = hypot(p,b)
+            c, s = p/h, b/h
+            for k in r
+                g, f = G[k,i], F[k,j]
+                G[k,i] = c*g + s*f
+                F[k,j] = c*f - s*g
+            end
+            p = h
+        end
+        ispositive(p) || throw(PosDefException(i))
+        lrp.invpivot[i] = inv(p)
     end
-    mul!(M, lrp.V', lrp.DinvV, 1.0, 1.0)  # M += V' * DinvV
-
-    # Store Cholesky factor
-    cholesky!(Symmetric(M, :L))
     return lrp
 end
 
-"""
-    lowrank_mul!(y, lrp, x, α, β)
+# Forward substitution keeps only the r accumulated latent coefficients.
+# Unlike Woodbury subtraction this never forms two O(1/D[i]) terms.
+function _lowrank_whiten!(lrp::LowRankPrecision, x)
+    t = fill!(lrp.buf_r1, 0)
+    z = lrp.buf_d
+    for i in eachindex(z)
+        v = x[i]
+        for k in eachindex(t)
+            v -= lrp.V[i,k] * t[k]
+        end
+        z[i] = v * lrp.invpivot[i]
+        for k in eachindex(t)
+            t[k] += lrp.gain[k,i] * z[i]
+        end
+    end
+    return z
+end
 
-Compute y = α * Γ x + β * y where Γ = (D + V Λ V')⁻¹.
-Uses Woodbury identity: Γx = D⁻¹x - D⁻¹V M⁻¹ V'D⁻¹x.
-"""
 function lowrank_mul!(y::AbstractVector, lrp::LowRankPrecision, x::AbstractVector, α::Real, β::Real)
-    # Step 1: D⁻¹x
-    buf_d = lrp.buf_d
-    buf_d .= lrp.Dinv .* x
-
-    # Step 2: V'D⁻¹x (r-vector)
-    buf_r1 = lrp.buf_r1
-    mul!(buf_r1, lrp.DinvV', x)
-
-    # Step 3: M⁻¹ (V'D⁻¹x) via Cholesky solve
-    L_M = LowerTriangular(lrp.M_chol)
-    ldiv!(L_M, buf_r1)
-    ldiv!(L_M', buf_r1)
-
-    # Step 4: D⁻¹V * (M⁻¹ V'D⁻¹x) → subtract from D⁻¹x
-    mul!(buf_d, lrp.DinvV, buf_r1, -1.0, 1.0)  # buf_d = D⁻¹x - D⁻¹V M⁻¹ V'D⁻¹x
-
-    # Step 5: y = α * Γx + β * y
+    buf_d = _lowrank_whiten!(lrp,x)
+    # Back substitution with the transpose of the same factor.
+    t = fill!(lrp.buf_r1, 0)
+    for i in reverse(eachindex(buf_d))
+        v = buf_d[i]
+        for k in eachindex(t)
+            v -= lrp.gain[k,i] * t[k]
+        end
+        buf_d[i] = v * lrp.invpivot[i]
+        for k in eachindex(t)
+            t[k] += lrp.V[i,k] * buf_d[i]
+        end
+    end
     if iszero(β)
         y .= α .* buf_d
     else
@@ -160,40 +185,8 @@ function lowrank_solve!(z::AbstractVector, lrp::LowRankPrecision)
     return z
 end
 
-"""
-    lowrank_quadform(lrp, v)
-
-Compute v' Γ v where Γ = Σ⁻¹, using Woodbury:
-v'Γv = v'D⁻¹v - (V'D⁻¹v)' M⁻¹ (V'D⁻¹v).
-"""
-function lowrank_quadform(lrp::LowRankPrecision, v::AbstractVector)
-    # v'D⁻¹v
-    q = zero(eltype(v))
-    for i in eachindex(v)
-        q += v[i]^2 * lrp.Dinv[i]
-    end
-
-    # V'D⁻¹v
-    buf_r1 = lrp.buf_r1
-    for j in eachindex(buf_r1)
-        s = zero(eltype(v))
-        for i in eachindex(v)
-            s += lrp.DinvV[i, j] * v[i]
-        end
-        buf_r1[j] = s
-    end
-
-    # M⁻¹ (V'D⁻¹v) via Cholesky
-    L_M = LowerTriangular(lrp.M_chol)
-    ldiv!(L_M, buf_r1)
-
-    # Subtract: q -= |L_M⁻¹ V'D⁻¹v|²
-    for j in eachindex(buf_r1)
-        q -= buf_r1[j]^2
-    end
-
-    return q
-end
+lowrank_quadform(lrp::LowRankPrecision, v::AbstractVector) =
+    sum(abs2, _lowrank_whiten!(lrp, v))
 
 """
     lowrank_sample!(rng, θ, lrp)
@@ -242,21 +235,28 @@ function MutableBoomerang(Γ, μ, λ = 0.1; ρ=0.0, policy=nothing)
 end
 
 """
-    AdaptiveBoomerang(d::Integer; λref=0.1, ρ=0.0, scheme=:diagonal)
+    AdaptiveBoomerang(d::Integer; λref=0.1, ρ=0.0, scheme=:fixed)
 
 Convenience constructor for an adaptive Boomerang sampler with dimension `d`.
-Starts from identity precision and zero mean; learns μ and Γ during warmup.
+The default keeps identity precision and zero mean while allowing refresh
+tuning. Empirical diagonal updates can underestimate posterior variance.
+Longer sampling after warmup may leave this error largely unchanged.
 
+- `scheme=:fixed`: keep the reference fixed.
 - `scheme=:diagonal`: adapts only diag(Γ) and μ. O(d) per update and per step.
+- `scheme=:block`: starts at identity with a sparse block factor for `CurvatureAdaptation`.
 - `scheme=:fullrank`: adapts full Γ and μ. O(d³) per update, O(d) per step.
 - `scheme=:lowrank`: adapts low-rank Γ and μ. O(d³) per update, O(dr) per step.
   Use `rank` keyword to set the rank (default: `min(d-1, 5)`).
 
 Returns a `MutableBoomerang`.
 """
-function AdaptiveBoomerang(d::Integer; λref=0.1, ρ=0.0, scheme=:diagonal, rank::Int=min(d - 1, 5))
-    if scheme == :diagonal
-        MutableBoomerang(Diagonal(ones(d)), zeros(d), λref; ρ=ρ)
+function AdaptiveBoomerang(d::Integer; λref=0.1, ρ=0.0, scheme=:fixed, rank::Int=min(d - 1, 5))
+    if scheme in (:fixed, :diagonal)
+        adapt = scheme === :fixed ? :fixed : :empirical
+        AdaptiveBoomerang(Diagonal(ones(d)), zeros(d); λref, ρ, adapt)
+    elseif scheme === :block
+        return _identity_block_boomerang(d, λref, ρ)
     elseif scheme == :fullrank
         Γ = Symmetric(Matrix{Float64}(I, d, d))
         μ = zeros(d)
@@ -271,18 +271,22 @@ function AdaptiveBoomerang(d::Integer; λref=0.1, ρ=0.0, scheme=:diagonal, rank
         μ = zeros(d)
         MutableBoomerang(lrp, μ, Float64(λref), Float64(ρ), nothing, nothing)
     else
-        error("Unknown adaptation scheme: $scheme. Use :diagonal, :fullrank, or :lowrank.")
+        error("Unknown adaptation scheme: $scheme. Use :fixed, :diagonal, :fullrank, or :lowrank.")
     end
 end
 
 """
-    AdaptiveBoomerang(Γ, μ; λref=0.1, ρ=0.0)
+    AdaptiveBoomerang(Γ, μ; λref=0.1, ρ=0.0, adapt=:fixed)
 
 Convenience constructor for an adaptive Boomerang sampler with initial guess `(Γ, μ)`.
-Returns a `MutableBoomerang`.
+Use `adapt=:empirical` to learn the reference during warmup. Empirical
+diagonal updates can underestimate posterior variance.
 """
-function AdaptiveBoomerang(Γ, μ; λref=0.1, ρ=0.0)
-    MutableBoomerang(Γ, μ, λref; ρ=ρ)
+function AdaptiveBoomerang(Γ, μ; λref=0.1, ρ=0.0, adapt=:fixed)
+    adapt in (:fixed, :empirical) || throw(ArgumentError("choose :fixed or :empirical"))
+    adapt === :empirical && Γ isa Diagonal && _warn_empirical_reference()
+    policy = adapt === :fixed ? _fixed_warmup_policy() : nothing
+    MutableBoomerang(Γ, μ, λref; ρ, policy)
 end
 
 # The first draw has no previous velocity. Persistence applies only to refreshes.
@@ -394,15 +398,9 @@ end
 # Diagonal.  On a sticky stratum, Σ[free,free]g therefore needs only one pass;
 # Boolean matrix views and the two generic matrix products are unnecessary.
 function reflect!(state::StickyPDMPState, ∇ϕ::AbstractVector,
-        flow::Boomerang{U,T,S,LT}, cache) where {U,T,S,LT<:Diagonal}
+        flow::_VelocityPreservingBoomerang, cache)
     return _reflect_sticky_diagonal!(state, ∇ϕ, flow.ΣL.diag, cache)
 end
-
-function reflect!(state::StickyPDMPState, ∇ϕ::AbstractVector,
-        flow::MutableBoomerang{U,T,S,LT}, cache) where {U,T,S,LT<:Diagonal}
-    return _reflect_sticky_diagonal!(state, ∇ϕ, flow.ΣL.diag, cache)
-end
-
 
 function move_forward_time!(state::AbstractPDMPState, τ::Real, flow::AnyBoomerang)
     state.t[] += τ
@@ -591,11 +589,6 @@ _fresh_velocity!(rng, θ, flow::LowRankMutableBoomerang) = lowrank_sample!(rng, 
 
 refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
     flow::LowRankMutableBoomerang) = draw_stratum_velocity!(rng, state, flow)
-# Low-rank flows carry no Cholesky factor, so the diagonal-ΣL fast paths never
-# apply; these methods only resolve the dispatch ambiguity with them.
-refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
-    flow::MutableBoomerang{U,T,S,LT}) where {U<:LowRankPrecision,T,S,LT<:Diagonal} =
-    draw_stratum_velocity!(rng, state, flow)
 
 function _covariance_mul!(out, flow::LowRankMutableBoomerang, g, tmp)
     copyto!(out,g)
@@ -643,11 +636,6 @@ function reflect!(state::StickyPDMPState, ∇ϕ::AbstractVector, flow::LowRankMu
     return nothing
 end
 
-reflect!(state::StickyPDMPState, ∇ϕ::AbstractVector,
-        flow::MutableBoomerang{U,T,S,LT}, cache) where {U<:LowRankPrecision,T,S,LT<:Diagonal} =
-    invoke(reflect!, Tuple{StickyPDMPState,AbstractVector,LowRankMutableBoomerang,Any},
-        state, ∇ϕ, flow, cache)
-
 function correct_gradient!(∇ϕ::AbstractVector, x::AbstractVector, ::AbstractVector, flow::LowRankMutableBoomerang, cache)
     z = cache.z
     z .= x .- flow.μ
@@ -670,7 +658,7 @@ function ∂λ∂t(state::StickyPDMPState, ∇U_xt::AbstractVector, curvature_in
     vt = state.ξ.θ
     xt = state.ξ.x
     f_prime_t = extract_vhv(vt, curvature_input)
-    f_prime_t -= dot(vt, flow.Γ, vt)
+    f_prime_t -= _face_quadform(state, flow, vt)
     for i in eachindex(xt)
         state.free[i] && (f_prime_t += (flow.μ[i] - xt[i]) * ∇U_xt[i])
     end
@@ -684,17 +672,6 @@ function ∂λ∂t(state::PDMPState, ∇U_xt::AbstractVector, curvature_input, f
     f_prime_t -= lowrank_quadform(flow.Γ, vt)
     for i in eachindex(xt)
         f_prime_t += (flow.μ[i] - xt[i]) * ∇U_xt[i]
-    end
-    return f_prime_t
-end
-
-function ∂λ∂t(state::StickyPDMPState, ∇U_xt::AbstractVector, curvature_input, flow::LowRankMutableBoomerang)
-    vt = state.ξ.θ
-    xt = state.ξ.x
-    f_prime_t = extract_vhv(vt, curvature_input)
-    f_prime_t -= lowrank_quadform(flow.Γ, vt)
-    for i in eachindex(xt)
-        state.free[i] && (f_prime_t += (flow.μ[i] - xt[i]) * ∇U_xt[i])
     end
     return f_prime_t
 end

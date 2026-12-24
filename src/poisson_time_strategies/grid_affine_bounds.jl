@@ -92,6 +92,64 @@ function _rate_and_derivative_or_throw(
 end
 
 
+# On a fixed face with an affine potential gradient, the signed Boomerang
+# rate is a linear combination of cos(t), sin(t), cos(2t), sin(2t). The
+# quadratic part has no constant term because its matrix is symmetric.
+# With c + i*s = exp(i*h/2), set t = 2arg(u + v*(c + i*s)), u,v >= 0.
+# Multiplying by (u² + 2c*u*v + v²)² gives a homogeneous quartic. In order
+# u⁴ through v⁴ its coefficients divided by those of the denominator are
+# y0, p1, p2, p3, y1. Positive weights make their maximum an upper bound.
+# For nonlinear gradients or approximate derivatives this is an estimate.
+@inline function _harmonic_cell_upper(h, y0, y1, d0, d1)
+    s,c = sincos(0.5h)
+    k = s / (2c)
+    p1 = y0 + k*d0
+    p3 = y1 - k*d1
+    c2 = c*c
+    p2 = 1.5*((4c2-1)*(y0+y1) + 2c*s*(d0-d1)) / (1+2c2)^2
+    return max(y0,p1,p2,p3,y1)
+end
+
+# Keep the existing tangent estimate for non-quadratic targets whenever
+# it is more conservative. Ordinary cells need no extra target evaluations.
+@inline function _signed_cell_upper(flow, a, b, y0, y1, d0, d1)
+    upper = _tangent_intersection_bound(a,b,y0,y1,d0,d1)
+    if flow isa AnyBoomerang
+        upper = max(upper, _harmonic_cell_upper(b-a,y0,y1,d0,d1))
+    end
+    return pos(upper)
+end
+
+# Keep the proposal grid unchanged. Probe long numerical cells internally
+# at most 1/8 time unit apart. This empirical spacing guards against rapid
+# nonlinear changes seen on sticky trajectories, not arbitrary curvature.
+function _wide_boomerang_upper(state, scratch, flow, provider, probe, stats,
+        a, b, y0, y1, d0, d1, n)
+    bound = 0.0
+    left = a
+    for j in 1:n
+        right = j == n ? b : a + (b-a)*(j/n)
+        if j == n
+            y,d = y1,d1
+        else
+            copyto!(scratch,state)
+            move_forward_time!(scratch,right,flow)
+            if stats !== nothing
+                _inc_counter_grid_endpoint_evaluations(stats)
+                _inc_counter_grid_endpoint_gradient_calls(stats)
+                _inc_counter_grid_endpoint_hessian_calls(stats)
+            end
+            y,d = _rate_and_derivative_or_throw(probe,scratch,flow,provider;
+                t_valid=left,t_invalid=right)
+        end
+        bound = max(bound,_signed_cell_upper(flow,left,right,y0,y,d0,d))
+        left,y0,d0 = right,y,d
+    end
+    copyto!(scratch,state)
+    move_forward_time!(scratch,b,flow)
+    return bound
+end
+
 function construct_rate_bound_grid!(
     pcb::PiecewiseConstantBound,
     state::AbstractPDMPState,
@@ -183,9 +241,17 @@ function construct_rate_bound_grid!(
         b = t_grid[cell + 1]
         L_value = _evaluate_curvature_bound(
             curvature_bound, state, flow, a, b, stats)
-        M = L_value === nothing ? pos(_tangent_intersection_bound(
-            Float64(a), Float64(b), y_vals[cell], y_vals[cell + 1], d_vals[cell], d_vals[cell + 1])) :
-            _rate_flat_upper(a, b, y_vals[cell], y_vals[cell + 1], d_vals[cell], d_vals[cell + 1], L_value)
+        y0,y1 = y_vals[cell],y_vals[cell+1]
+        d0,d1 = d_vals[cell],d_vals[cell+1]
+        max_width = 0.125
+        M = if L_value !== nothing
+            _rate_flat_upper(a,b,y0,y1,d0,d1,L_value)
+        elseif flow isa AnyBoomerang && Δt > max_width
+            _wide_boomerang_upper(state,state_t,flow,provider,probe_failure_handler,
+                stats,a,b,y0,y1,d0,d1,ceil(Int,Δt/max_width))
+        else
+            _signed_cell_upper(flow,Float64(a),Float64(b),y0,y1,d0,d1)
+        end
         Λ_vals[cell] = M
 
         cell_area = M * Δt

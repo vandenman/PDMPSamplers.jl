@@ -14,7 +14,7 @@ adaptation_horizon(::AbstractAdapter, args...) = Inf
 Explicit configuration for `AdaptiveBoomerang` warmup adaptation.
 
 When `sticky_aware` is true and the sampler supplies a nonempty stickability
-mask, diagonal adaptation treats the two kinds of coordinate differently.
+mask, empirical adaptation treats the two kinds of coordinate differently.
 Stickable coordinates stay centred at their sticky boundary, zero. With
 `adapt_stickable_scales=false` they also keep the scale they had before
 warmup, as the diagonal preconditioner of the Bouncy Particle and Zig-Zag
@@ -32,8 +32,8 @@ lies far from zero (log scales, thresholds) this produces wide orbits and many
 reflections. With a diagonal reference every coordinate's free orbit is an
 ellipse around its own centre, so these centres do not change how a stickable
 coordinate reaches zero; the target is exact for any reference.
-Full-rank and low-rank adaptation currently retain their original law.
-`initial_variance_floor_fraction` is an opt-in diagonal research safeguard.
+Dense and low-rank updates fit correlations only among non-stickable coordinates.
+`initial_variance_floor_fraction` is an opt-in empirical safeguard.
 For coordinates selected by the adapter's `variance_floor_mask`, every update
 uses at least that fraction of the covariance present when the adapter was
 constructed.  Zero disables the policy.
@@ -672,7 +672,6 @@ mutable struct BoomerangAdapter{S, W, O} <: AbstractAdapter
     const initial_variance::Vector{Float64}
     const variance_floor::Vector{Float64}
     const saved_center::Vector{Float64}
-    const fitted::Bool
 end
 
 function BoomerangAdapter(base_dt::Float64, t0::Float64, d::Integer; scheme::Symbol=:diagonal,
@@ -704,7 +703,7 @@ function BoomerangAdapter(base_dt::Float64, t0::Float64, d::Integer; scheme::Sym
     end
     saved_center = !isnothing(policy) && !policy.mean ? zeros(d) : Float64[]
     BoomerangAdapter(base_dt, t0, 0, scheme, stats, false, ws, options,
-        stickable, initial_var, variance_floor, saved_center, !isnothing(policy))
+        stickable, initial_var, variance_floor, saved_center)
 end
 
 function adapt!(rng::Random.AbstractRNG, ad::BoomerangAdapter{<:WelfordBoomerangStats}, state, flow::MutableBoomerang, grad, trace_mgr; phase::Symbol=:warmup, kwargs...)
@@ -798,6 +797,17 @@ const BOOM_STICKY_FREE_SHRINK_TIME_DEFAULT = 50.0
 _has_data(stats::WelfordBoomerangStats) = ispositive(stats.total_time)
 _shrinkage_time(stats::WelfordBoomerangStats) = stats.total_time
 
+function _stickable_variance(flow, stats, options, i)
+    t = stats.free_time[i]
+    if options.adapt_stickable_scales && t > 0 && t >= options.sticky_min_free_time
+        # The centre is the boundary, so use the raw active second moment.
+        sx2 = isempty(stats.free_sum_x2_dt) || t == stats.total_time ?
+            stats.sum_x2_dt[i] : stats.free_sum_x2_dt[i]
+        return max(sx2 / t, BOOM_DIAG_FLOOR^2)
+    end
+    return _boomerang_covariance_entry(flow, i, i)
+end
+
 """
     update_boomerang!(flow::MutableBoomerang, stats, ::Val{:diagonal}, ::Nothing)
 
@@ -839,21 +849,7 @@ function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
             end
         elseif sticky_target
             μi = 0.0
-            if !options.adapt_stickable_scales
-                # Keep the scale installed before warmup.
-                σ2 = 1.0 / flow.Γ[i, i]
-            elseif Ti_free >= options.sticky_min_free_time && ispositive(Ti_free)
-                use_total_free_moments = isempty(stats.free_sum_x2_dt) || Ti_free == T
-                sx2_free = use_total_free_moments ?
-                    stats.sum_x2_dt[i] : stats.free_sum_x2_dt[i]
-                # The KL-optimal zero-centered Gaussian scale is the raw
-                # second moment, not variance around the active-model mean.
-                σ2 = max(sx2_free / Ti_free, BOOM_DIAG_FLOOR^2)
-            else
-                # Insufficient time in the free stratum: preserve the current
-                # scale rather than allowing spike time to collapse it.
-                σ2 = 1.0 / flow.Γ[i, i]
-            end
+            σ2 = _stickable_variance(flow, stats, options, i)
         elseif options.sticky_aware && Ti_free >= options.sticky_min_free_time
             use_total_free_moments = isempty(stats.free_sum_x_dt) || Ti_free == T
             sx_free = use_total_free_moments ? stats.sum_x_dt[i] : stats.free_sum_x_dt[i]
@@ -883,6 +879,42 @@ const BOOM_COND_MAX = 1e6
 const BOOM_SHRINKAGE_BASE = 0.5
 const BOOM_SHRINKAGE_DROP_TIME = 200.0
 
+# Use the same moments and shrinkage for the dense and truncated representations.
+function _empirical_covariance!(flow, stats, ws, options, can_stick, variance_floor)
+    d = length(flow.μ)
+    length(can_stick) == d || throw(DimensionMismatch("invalid stickability mask"))
+    length(variance_floor) == d || throw(DimensionMismatch("invalid variance floor"))
+    C = ws.mat_dd
+    stats_mean!(flow.μ, stats)
+    stats_cov!(C, stats)
+    sticky = options.sticky_aware && any(can_stick)
+    t = _shrinkage_time(stats)
+    scale = t > BOOM_SHRINKAGE_DROP_TIME ? 1.0 : 1 - BOOM_SHRINKAGE_BASE / (1 + t / 50)
+    # Spike time gives no information about slab scale. Keep these coordinates
+    # independent of every other coordinate across all possible active masks.
+    for j in 1:d
+        for i in j+1:d
+            cij = if sticky && (can_stick[i] || can_stick[j])
+                0.0
+            elseif sticky && !options.center_nonstickable
+                stats.sum_xy_dt[i,j] / t
+            else
+                C[i,j]
+            end
+            C[i,j] = C[j,i] = cij * scale
+        end
+        if sticky && can_stick[j]
+            flow.μ[j] = 0.0
+            C[j,j] = _stickable_variance(flow, stats, options, j)
+        elseif sticky && !options.center_nonstickable
+            flow.μ[j] = 0.0
+            C[j,j] = stats.sum_x2_dt[j] / t
+        end
+        ws.vec_d[j] = C[j,j] = max(C[j,j], BOOM_DIAG_FLOOR^2, variance_floor[j])
+    end
+    return sticky
+end
+
 """
     update_boomerang!(flow::MutableBoomerang, stats, ::Val{:fullrank}, ws)
 
@@ -899,7 +931,7 @@ function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
 end
 
 function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
-    ::Val{:fullrank}, ws::FullrankWorkspace, ::BoomerangAdaptationOptions,
+    ::Val{:fullrank}, ws::FullrankWorkspace, options::BoomerangAdaptationOptions,
     can_stick::AbstractVector{Bool}=falses(length(flow.μ)),
     variance_floor::AbstractVector{<:Real}=zeros(length(flow.μ)))
     _has_data(stats) || return flow
@@ -907,35 +939,7 @@ function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
     vec_d = ws.vec_d
     work = ws.mat_dd
 
-    stats_mean!(flow.μ, stats)
-    stats_cov!(work, stats)
-
-    # Store diagonal for shrinkage anchor and fallback
-    @inbounds for i in 1:d
-        vec_d[i] = max(work[i, i], BOOM_DIAG_FLOOR^2)
-    end
-
-    # Shrinkage toward diagonal: strong initially, decays with observation count/time.
-    total_time = _shrinkage_time(stats)
-    α = BOOM_SHRINKAGE_BASE / (1.0 + total_time / 50.0)
-    if total_time > BOOM_SHRINKAGE_DROP_TIME
-        α = 0.0
-    end
-    if α > 0
-        onemα = 1.0 - α
-        @inbounds for j in 1:d, i in 1:d
-            if i == j
-                work[i, j] = onemα * work[i, j] + α * vec_d[i]
-            else
-                work[i, j] *= onemα
-            end
-        end
-    end
-
-    # Enforce diagonal floor
-    @inbounds for i in 1:d
-        work[i, i] = max(work[i, i], BOOM_DIAG_FLOOR^2)
-    end
+    _empirical_covariance!(flow, stats, ws, options, can_stick, variance_floor)
 
     # Cholesky of Σ → store L_Σ in flow.ΣL (in-place)
     copyto!(flow.ΣL.data, work)
@@ -1012,7 +1016,7 @@ function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
 end
 
 function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
-    ::Val{:lowrank}, ws::FullrankWorkspace, ::BoomerangAdaptationOptions,
+    ::Val{:lowrank}, ws::FullrankWorkspace, options::BoomerangAdaptationOptions,
     can_stick::AbstractVector{Bool}=falses(length(flow.μ)),
     variance_floor::AbstractVector{<:Real}=zeros(length(flow.μ)))
     _has_data(stats) || return flow
@@ -1023,33 +1027,13 @@ function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
     work = ws.mat_dd
     vec_d = ws.vec_d
 
-    stats_mean!(flow.μ, stats)
-    stats_cov!(work, stats)
-
-    # Shrinkage schedule (same as fullrank)
-    total_time = _shrinkage_time(stats)
-    α = BOOM_SHRINKAGE_BASE / (1.0 + total_time / 50.0)
-    if total_time > BOOM_SHRINKAGE_DROP_TIME
-        α = 0.0
-    end
-    if α > 0
-        onemα = 1.0 - α
-        @inbounds for j in 1:d, i in 1:d
-            if i == j
-                σ2_anchor = max(work[i, i], BOOM_DIAG_FLOOR^2)
-                work[i, j] = onemα * work[i, j] + α * σ2_anchor
-            else
-                work[i, j] *= onemα
-            end
+    sticky = _empirical_covariance!(flow, stats, ws, options, can_stick, variance_floor)
+    # Reserve the rank budget for continuous coordinates. Stickable variances
+    # are represented exactly by D, even when eigenvalues are repeated.
+    if sticky
+        for i in 1:d
+            can_stick[i] && (work[i,i] = 0)
         end
-    end
-    @inbounds for i in 1:d
-        work[i, i] = max(work[i, i], BOOM_DIAG_FLOOR^2)
-    end
-
-    # Save Σ diagonal before eigen! destroys work
-    @inbounds for i in 1:d
-        vec_d[i] = work[i, i]
     end
 
     # In-place eigendecomposition (O(d³)); eigenvalues ascending for Symmetric in Julia
@@ -1060,7 +1044,7 @@ function update_boomerang!(flow::MutableBoomerang, stats::WelfordBoomerangStats,
         j = d - r + k
         lrp.Λ[k] = max(F.values[j], BOOM_DIAG_FLOOR^2)
         for i in 1:d
-            lrp.V[i, k] = F.vectors[i, j]
+            lrp.V[i, k] = sticky && can_stick[i] ? 0.0 : F.vectors[i, j]
         end
     end
 
@@ -1201,8 +1185,6 @@ function default_dynamics_adapter(flow::MutableBoomerang, precond_dt, t0, t_warm
     elseif t_warmup<=0 || (!p.mean && p.strategy!==:lowrank)
         NoAdaptation()
     else
-        !isnothing(can_stick) && any(can_stick) && throw(ArgumentError(
-            "Fitted mean and relative updates require a continuous target"))
         ReferenceAdapter(d,p)
     end
     if t_warmup > 0 && options.adapt_refresh && (isnothing(p) || p.refresh)
@@ -1236,6 +1218,7 @@ function _empirical_adapter(flow,precond_dt,t0,options,can_stick,variance_floor_
     BoomerangAdapter(
         Float64(precond_dt), Float64(t0), d; scheme, options, can_stick,
         policy=flow.policy, block_workspace=scheme === :block ? BlockMoments(flow) : nothing,
-        initial_variance=flow.Γ isa Diagonal ? 1.0 ./ diag(flow.Γ) : ones(d),
+        initial_variance=flow.Γ isa Diagonal || !isnothing(variance_floor_mask) ?
+            _reference_variances(flow) : nothing,
         variance_floor_mask)
 end

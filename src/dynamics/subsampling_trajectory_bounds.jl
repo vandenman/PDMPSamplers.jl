@@ -176,3 +176,14 @@ function (scales::DampedHCVComponentScales)(out, state,
         flow, state, scales.anchor, left, right)
     return _damped_hcv_scales!(out, velocity, displacement, scales.damping)
 end
+
+@inline function _trajectory_coordinate_bounds(state, flow, j, anchor, left, right)
+    x,v = state.ξ.x[j],state.ξ.θ[j]
+    _coordinate_is_free(state,j) || return abs(x-anchor),0.0
+    if flow isa AnyBoomerang
+        u = x-flow.μ[j]
+        return _harmonic_abs_max(flow.μ[j]-anchor,u,v,left,right),
+               _harmonic_abs_max(0.0,v,-u,left,right)
+    end
+    return max(abs(x+left*v-anchor),abs(x+right*v-anchor)),abs(v)
+end

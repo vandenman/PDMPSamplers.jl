@@ -349,6 +349,9 @@ function _fd_vhv_scalar(fd::FiniteDiffVHV, xt::AbstractVector, vt::AbstractVecto
     return (dot(wt, ∇U_shifted) - dot(wt, fd.grad_buf)) / h
 end
 
+_restore_reference_vhv(vhv, vt, flow, state) = _restore_reference_vhv(vhv, vt, flow)
+_restore_reference_vhv(vhv, vt, flow::AnyBoomerang, state::StickyPDMPState) =
+    vhv + _face_quadform(state, flow, vt)
 _restore_reference_vhv(vhv::Real, ::AbstractVector, ::ContinuousDynamics) = vhv
 function _restore_reference_vhv(vhv::Real, vt::AbstractVector, flow::AnyBoomerang)
     # `fd.grad` calls compute_gradient!, so for Boomerang it differentiates
@@ -377,7 +380,7 @@ function _get_rate_and_deriv_fd_vhv(state::AbstractPDMPState, flow::ContinuousDy
     rate = pos(f_t)
     ispositive(f_t) || return rate, zero(f_t)
 
-    vhv_scalar = _restore_reference_vhv(_fd_vhv_scalar(fd, xt, vt, vt), vt, flow)
+    vhv_scalar = _restore_reference_vhv(_fd_vhv_scalar(fd, xt, vt, vt), vt, flow, state)
     return rate, ∂λ∂t(state, fd.grad_buf, vhv_scalar, flow)
 end
 
@@ -386,7 +389,7 @@ function rate_and_derivative(state::AbstractPDMPState, flow::AnyBoomerang, fd::F
     vt = state.ξ.θ
     ∇U = fd.grad(xt)
     copyto!(fd.grad_buf, ∇U)
-    vhv = _restore_reference_vhv(_fd_vhv_scalar(fd, xt, vt, vt), vt, flow)
+    vhv = _restore_reference_vhv(_fd_vhv_scalar(fd, xt, vt, vt), vt, flow, state)
     return dot(fd.grad_buf, vt), ∂λ∂t(state, fd.grad_buf, vhv, flow)
 end
 
@@ -399,7 +402,7 @@ function rate_and_derivative(
     copyto!(fd.grad_buf, cached_gradient)
     xt = state.ξ.x
     vt = state.ξ.θ
-    vhv = _restore_reference_vhv(_fd_vhv_scalar(fd, xt, vt, vt), vt, flow)
+    vhv = _restore_reference_vhv(_fd_vhv_scalar(fd, xt, vt, vt), vt, flow, state)
     return dot(fd.grad_buf, vt), ∂λ∂t(state, fd.grad_buf, vhv, flow)
 end
 

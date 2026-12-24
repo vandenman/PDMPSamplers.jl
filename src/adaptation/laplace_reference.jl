@@ -23,7 +23,7 @@ end
 
 function _identity_reference(center, reason, iterations, residual, strict)
     strict && throw(ArgumentError("No usable Laplace fit ($reason)"))
-    @warn "No usable Laplace fit. Using identity precision at the best available point. AdaptiveBoomerang defaults to empirical diagonal adaptation." reason iterations residual
+    @warn "No usable Laplace fit. Using identity precision at the best available point. AdaptiveBoomerang keeps this reference fixed by default." reason iterations residual
     LaplaceReference(copy(center), Diagonal(ones(length(center))), :identity, reason, iterations,
         residual, 0, Vector{Int}[], Int[])
 end
@@ -70,7 +70,7 @@ function _marginal_precision(F,n)
     Diagonal(values)
 end
 
-function _laplace_structure(x, H, it, residual, structure, rtol, structural, strict)
+function _laplace_structure(x, H, it, residual, structure, rtol, structural, strict, floor, regularization)
     n = length(x)
     fail(reason) = _identity_reference(x,reason,it,residual,strict)
     isapprox(H,H'; rtol=1e-7) || return fail(:asymmetric_hessian)
@@ -82,7 +82,15 @@ function _laplace_structure(x, H, it, residual, structure, rtol, structural, str
         graph + graph'
     end
     Q = sparse(-0.5 .* (H + H'))
+    Q = _regularized_precision(Q, floor, regularization)
+    isnothing(Q) && return fail(:not_positive_definite)
     dropzeros!(Q)
+    if structural && regularization === :schur
+        # The correction can introduce new couplings within the shared block.
+        added = copy(Q)
+        fill!(nonzeros(added), 1)
+        pattern += added
+    end
     diagonal = collect(diag(Q))
     all(>(0),diagonal) || return fail(:not_positive_definite)
     if structure in (:auto,:diagonal) && nnz(Q)==n && (!structural || nnz(pattern)==n)
@@ -102,6 +110,11 @@ function _laplace_structure(x, H, it, residual, structure, rtol, structural, str
         pattern = A
     end
     dropped = nnz(Q)-nnz(A)
+    if dropped > 0 && floor > 0 && !isposdef(Symmetric(A - floor*I))
+        # Thresholding may undo a small spectral correction.
+        A = pattern = Q
+        dropped = 0
+    end
     if structure === :auto && nnz(pattern)==n
         return LaplaceReference(x,Diagonal(diagonal),:diagonal,nothing,it,residual,
             dropped,Vector{Int}[],Int[])
@@ -131,6 +144,71 @@ function _laplace_structure(x, H, it, residual, structure, rtol, structural, str
         it,residual,dropped,Vector{Int}[],Int[])
 end
 
+# Share joint value/gradient evaluation with the full Laplace fit. A fixed
+# iteration budget is useful even when no curvature will ever be evaluated.
+function _optimize_start(x, gradient, maxiter, tol, preconditioner)
+    best = copy(x)
+    best_lp, residual, calls = Ref(-Inf), Ref(Inf), Ref(0)
+    it = 0
+    function fg!(F,G,z)
+        calls[] += 1
+        lp,g = gradient(z)
+        length(g) == length(x) || throw(DimensionMismatch("invalid log density gradient"))
+        if lp > best_lp[] && isfinite(lp) && all(isfinite,g) && all(isfinite,z)
+            best_lp[] = lp
+            residual[] = norm(g,Inf)
+            copyto!(best,z)
+        end
+        isnothing(G) || (G .= .-g)
+        isnothing(F) ? nothing : -lp
+    end
+    reason = try
+        result = Optim.optimize(Optim.NLSolversBase.only_fg!(fg!), x,
+            Optim.LBFGS(m=8,P=preconditioner),
+            Optim.Options(iterations=Int(maxiter),g_abstol=Float64(tol)))
+        it = Optim.iterations(result)
+        if !isfinite(Optim.minimum(result)) || !all(isfinite,Optim.minimizer(result))
+            :nonfinite_mode
+        elseif !isfinite(Optim.g_residual(result))
+            :nonfinite_derivatives
+        elseif Optim.g_residual(result) <= tol
+            best .= Optim.minimizer(result)
+            residual[] = Optim.g_residual(result)
+            nothing
+        else
+            it >= maxiter ? :iteration_limit : :not_stationary
+        end
+    catch err
+        err isa Union{DomainError,PosDefException,SingularException} || rethrow()
+        :numerical_failure
+    end
+    (;position=best, iterations=it, evaluations=calls[], gradient_norm=residual[], reason)
+end
+
+function _validate_optimizer(x,maxiter,tol)
+    !isempty(x) && all(isfinite,x) || throw(ArgumentError("expected finite initial coordinates"))
+    maxiter > 0 || throw(ArgumentError("maxiter must be positive"))
+    isfinite(tol) && tol > 0 || throw(ArgumentError("tol must be positive and finite"))
+end
+
+function initial_position(x0::AbstractVector; logdensity_gradient, maxiter::Integer=20,
+                          tol=1e-5, mode_preconditioner=nothing)
+    x = collect(Float64,x0)
+    _validate_optimizer(x,maxiter,tol)
+    fit = _optimize_start(x,logdensity_gradient,maxiter,tol,mode_preconditioner)
+    isfinite(fit.gradient_norm) || throw(ArgumentError("no finite initial value and gradient"))
+    return fit
+end
+
+function _initial_gradient(ld, x0, backend)
+    grad_backend = _gradient_backend(ADTypes.dense_ad(backend))
+    prep = DI.prepare_gradient(ld.f,grad_backend,collect(Float64,x0))
+    x -> DI.value_and_gradient(ld.f,prep,grad_backend,x)
+end
+
+initial_position(ld::LogDensity, x0::AbstractVector, backend::ADTypes.AbstractADType; kwargs...) =
+    initial_position(x0; logdensity_gradient=_initial_gradient(ld,x0,backend), kwargs...)
+
 """
     laplace_reference(x0; logdensity_gradient, logdensity_hessian, kwargs...)
     laplace_reference(logdensity::LogDensity, x0, backend; kwargs...)
@@ -153,62 +231,51 @@ passing the result to `AdaptiveBoomerang`.
 """
 function laplace_reference(x0::AbstractVector; logdensity_gradient, logdensity_hessian=nothing,
         structure=:auto, maxiter::Integer=200, tol=1e-6, rtol=1e-12, strict::Bool=false,
-        structural::Bool=false, mode_preconditioner=nothing)
+        structural::Bool=false, mode_preconditioner=nothing,
+        logdensity_hvp! = nothing, hessian_pattern=nothing,
+        precision_floor::Real=0, regularization::Symbol=:global)
     x = collect(Float64,x0)
     n = length(x)
-    n>0 && all(isfinite,x) || throw(ArgumentError("expected finite initial coordinates"))
+    _validate_optimizer(x,maxiter,tol)
     structure in (:auto,:diagonal,:block,:dense,:sparse) || throw(ArgumentError("unsupported structure $structure"))
-    maxiter>0 || throw(ArgumentError("maxiter must be positive"))
-    isfinite(tol) && tol>0 || throw(ArgumentError("tol must be positive and finite"))
     0<=rtol<1 || throw(ArgumentError("rtol must be in [0,1)"))
-    it, residual = 0, Inf
-    best, best_lp = copy(x), -Inf
-    fail(reason) = _identity_reference(best,reason,it,residual,strict)
-    isnothing(logdensity_hessian) && return fail(:missing_hessian)
-    function fg!(F,G,z)
-        lp,g = logdensity_gradient(z)
-        length(g)==n || throw(DimensionMismatch("invalid log density gradient"))
-        if lp>best_lp && isfinite(lp) && all(isfinite,g) && all(isfinite,z)
-            best_lp = lp
-            copyto!(best,z)
-        end
-        isnothing(G) || (G .= .-g)
-        isnothing(F) ? nothing : -lp
+    floor = _check_regularization(precision_floor, regularization)
+    if !isnothing(logdensity_hvp!) || !isnothing(hessian_pattern)
+        isnothing(logdensity_hessian) && !isnothing(logdensity_hvp!) &&
+            hessian_pattern isa SparseMatrixCSC || throw(ArgumentError(
+            "supply either logdensity_hessian or logdensity_hvp! with a sparse hessian_pattern"))
+        provider = _SparseHessian(logdensity_hvp!, _BlockProbes(hessian_pattern,n))
+        logdensity_hessian = z -> (logdensity_gradient(z)..., provider(z))
+        structural = true
+    end
+    isnothing(logdensity_hessian) && return _identity_reference(x,:missing_hessian,0,Inf,strict)
+    fit = _optimize_start(x, logdensity_gradient, maxiter, tol, mode_preconditioner)
+    mode = fit.position
+    it, residual, reason = fit.iterations, fit.gradient_norm, fit.reason
+    fail(reason, norm) = _identity_reference(mode,reason,it,norm,strict)
+    if !isnothing(reason) && (strict || !(reason in (:iteration_limit, :not_stationary)))
+        return fail(reason, residual)
     end
     try
-        result = Optim.optimize(Optim.NLSolversBase.only_fg!(fg!),x,Optim.LBFGS(m=8,P=mode_preconditioner),
-            Optim.Options(iterations=Int(maxiter),g_abstol=Float64(tol)))
-        it = Optim.iterations(result)
-        mode = Optim.minimizer(result)
-        isfinite(Optim.minimum(result)) && all(isfinite,mode) || return fail(:nonfinite_mode)
-        residual = Optim.g_residual(result)
-        isfinite(residual) || return fail(:nonfinite_derivatives)
-        reason = residual <= tol ? nothing : it>=maxiter ? :iteration_limit : :not_stationary
-        if !isnothing(reason)
-            strict && return fail(reason)
-            mode = best
-        end
         lp,g,H = logdensity_hessian(mode)
         size(H)==(n,n) && length(g)==n || throw(DimensionMismatch("invalid log density derivatives"))
         residual = norm(g,Inf)
-        isfinite(lp) && isfinite(residual) && all(isfinite,H) || return fail(:nonfinite_derivatives)
+        isfinite(lp) && isfinite(residual) && all(isfinite,H) || return fail(:nonfinite_derivatives, residual)
         residual>tol && isnothing(reason) && (reason=:not_stationary)
-        !isnothing(reason) && strict && return fail(reason)
-        r = _laplace_structure(mode,H,it,residual,structure,rtol,structural,strict)
+        !isnothing(reason) && strict && return fail(reason, residual)
+        r = _laplace_structure(mode,H,it,residual,structure,rtol,structural,strict,floor,regularization)
         (isnothing(reason) || r.structure===:identity) && return r
         @warn "No usable Laplace mode. Using local curvature at the best finite iterate. AdaptiveBoomerang defaults to mean and bounded low-rank expansion during warmup." reason it residual
         LaplaceReference(r.center,r.precision,r.structure,reason,it,residual,
             r.dropped_entries,r.groups,r.shared)
     catch err
         err isa Union{DomainError,PosDefException,SingularException} || rethrow()
-        fail(:numerical_failure)
+        fail(:numerical_failure, residual)
     end
 end
 
 function laplace_reference(ld::LogDensity, x0::AbstractVector, backend::ADTypes.AbstractADType; kwargs...)
-    grad_backend = _gradient_backend(ADTypes.dense_ad(backend))
-    prep = DI.prepare_gradient(ld.f,grad_backend,collect(Float64,x0))
-    laplace_reference(x0; logdensity_gradient=x -> DI.value_and_gradient(ld.f,prep,grad_backend,x),
+    laplace_reference(x0; logdensity_gradient=_initial_gradient(ld,x0,backend),
         logdensity_hessian=x -> DI.value_gradient_and_hessian(ld.f,backend,x),
         structural=backend isa ADTypes.AutoSparse, kwargs...)
 end
@@ -220,16 +287,16 @@ function _validate_reference_options(prior_time,λref,ρ)
 end
 
 """
-    ReferenceAdaptation(ref; adapt_mean=true, covariance=:none, adapt_refresh=false, kwargs...)
+    ReferenceAdaptation(ref; adapt_mean=nothing, covariance=nothing, adapt_refresh=false, kwargs...)
 
 Build an immutable warmup configuration for a fitted reference. Pass it as
-`adapt` to `AdaptiveBoomerang`. A successful fit defaults to one center update.
+`adapt` to `AdaptiveBoomerang`. Successful fits and identity fallbacks stay fixed by default.
 Unfinished fits with usable curvature default to bounded low-rank expansion.
-Identity fallbacks default to scheduled empirical diagonal updates.
+
 """
 function ReferenceAdaptation(ref::LaplaceReference; adapt=nothing, covariance=nothing,
         adapt_mean::Union{Nothing,Bool}=nothing, adapt_refresh::Bool=false,
-        prior_time=10., rank::Integer=min(8,length(ref.center)), contractions::Integer=0,
+        prior_time=10., max_center_shift=Inf, rank::Integer=min(8,length(ref.center)), contractions::Integer=0,
         variance_bounds=(.85,1.5), shrinkage=0.)
     if !isnothing(adapt)
         isnothing(covariance) || throw(ArgumentError("choose either adapt or covariance"))
@@ -245,29 +312,33 @@ function ReferenceAdaptation(ref::LaplaceReference; adapt=nothing, covariance=no
         end
     end
     if isnothing(covariance)
-        covariance = ref.structure===:identity ? :empirical :
-            ref.fallback_reason in (:iteration_limit,:not_stationary) ? :lowrank : :none
+        covariance = ref.structure !== :identity && ref.fallback_reason in (:iteration_limit,:not_stationary) ? :lowrank : :none
     end
     covariance in (:none,:empirical,:lowrank) || throw(ArgumentError("unsupported covariance $covariance"))
-    center = something(adapt_mean,true)
+    center = something(adapt_mean, covariance !== :none)
     strategy = covariance===:none ? (center ? :mean : :fixed) : covariance
     rank<=length(ref.center) || throw(ArgumentError("rank exceeds reference dimension"))
     length(variance_bounds)==2 || throw(ArgumentError("expected two variance bounds"))
     lo,hi = variance_bounds
     ReferenceAdaptation(strategy,center,adapt_refresh,rank,contractions,
-        lo,hi,shrinkage,prior_time)
+        lo,hi,shrinkage,prior_time,max_center_shift)
 end
 
 """
     AdaptiveBoomerang(ref::LaplaceReference; λref=0.3, ρ=0, kwargs...)
 
-Use `adapt=false` for a fixed fit. Select `covariance=:lowrank` for a bounded
+By default a successful fit stays fixed. For a fixed diagonal approximation,
+fit with `structure=:diagonal` to use marginal variances. Use `adapt=:mean`
+to update the center once after warmup. The optional `max_center_shift`
+limits this move in Mahalanobis units (default `Inf`). A short warmup can
+produce a noisy move and leave individual estimates far from the target.
+Use `adapt=false` to freeze even an unfinished fit. Select `covariance=:lowrank` for a bounded
 update at the warmup boundary or `:empirical` for scheduled updates. Set
 `adapt_mean=false` for covariance only. Refresh tuning is opt-in.
-The legacy shorthands `adapt=:mean` and `adapt=:fixed` specify the mean
+The shorthands `adapt=:mean` and `adapt=:fixed` specify the mean
 themselves. A reusable `ReferenceAdaptation(ref; ...)` can replace the keywords.
 
-Empirical updates can narrow the reference and slow variance estimation.
+Empirical updates can understate posterior variance even after long runs.
 Only low-rank updates use relative variance bounds. The low-rank fit uses
 dense moments and a single eigendecomposition. Reserve `contractions` of
 the `rank` directions for decreases.
@@ -285,9 +356,7 @@ function AdaptiveBoomerang(ref::LaplaceReference; λref=0.3, ρ=0., adapt=nothin
     if policy.strategy===:empirical
         ref.structure===:sparse && throw(ArgumentError(
             "Use :lowrank for sparse fits, or request structure=:block or :dense for empirical updates"))
-        if ref.structure!==:identity
-            @warn "Empirical covariance updates can narrow a fitted reference and slow variance estimation. Use covariance=:lowrank for bounded updates."
-        end
+        _warn_empirical_reference()
     elseif policy.strategy===:lowrank && policy.rank>length(x)
         throw(ArgumentError("rank exceeds reference dimension"))
     end
@@ -304,8 +373,11 @@ function AdaptiveBoomerang(ref::LaplaceReference; λref=0.3, ρ=0., adapt=nothin
 end
 
 function AdaptiveBoomerang(x0::AbstractVector; logdensity_gradient, logdensity_hessian=nothing,
-        structure=:auto,maxiter=200,tol=1e-6,rtol=1e-12,strict=false,structural=false,kwargs...)
+        structure=:auto,maxiter=200,tol=1e-6,rtol=1e-12,strict=false,structural=false,
+        mode_preconditioner=nothing, logdensity_hvp! = nothing, hessian_pattern=nothing,
+        precision_floor=0, regularization=:global, kwargs...)
     ref = laplace_reference(x0;logdensity_gradient,logdensity_hessian,structure,
-        maxiter,tol,rtol,strict,structural)
+        maxiter,tol,rtol,strict,structural,mode_preconditioner,logdensity_hvp!,hessian_pattern,
+        precision_floor,regularization)
     AdaptiveBoomerang(ref;kwargs...)
 end

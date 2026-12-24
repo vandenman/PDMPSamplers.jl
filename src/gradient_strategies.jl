@@ -350,10 +350,14 @@ function refresh_anchor!(cv::SubsampledControlVariate, anchor::AbstractVector)
     return refresh_anchor_owned!(cv, collect(Float64, anchor))
 end
 
+# Copy mutable envelope state by default. Providers with immutable row data
+# may share those rows between chains and allocate only private scratch.
+_copy_subsampling_envelope(e::AbstractResidualEnvelope) = deepcopy(e)
+
 function _reconstruct_subsampling(cv::SubsampledControlVariate;
         deterministic_gradient! = cv.deterministic_gradient!,
         residual_oracle = cv.residual_oracle,
-        envelope = deepcopy(cv.envelope),
+        envelope = _copy_subsampling_envelope(cv.envelope),
         deterministic_hvp! = cv.deterministic_hvp!,
         refresh_anchor_callback! = cv.refresh_anchor_callback!,
         subset_design = cv.subset_design)
@@ -641,7 +645,7 @@ function subsampling_selected_residual!(oracle::WithResidualStats, out,
     return out
 end
 # Instrumenting a chain needs private scratch. Providers may share immutable
-# design data here. Explicit user copies still use the deep-copy path above.
+# design data here independently of the explicit copy policy above.
 instrumented_envelope(e::AbstractResidualEnvelope) = deepcopy(e)
 function with_stats(cv::SubsampledControlVariate, stats::AbstractStatisticCounter)
     return _reconstruct_subsampling(cv;
@@ -686,10 +690,12 @@ function set_active_set!(strategy::SubsampledControlVariate, free::BitVector)
     return nothing
 end
 
+_correct_gradient!(g, x, θ, flow, cache, state) = correct_gradient!(g, x, θ, flow, cache)
+
 # Main entry point: compute gradient from state
 function compute_gradient!(state::AbstractPDMPState, gradient_strategy::GradientStrategy, flow::ContinuousDynamics, cache)
     ∇ϕx = compute_gradient!(gradient_strategy, state.ξ.x, cache.∇ϕx)
-    correct_gradient!(∇ϕx, state.ξ.x, state.ξ.θ, flow, cache)
+    _correct_gradient!(∇ϕx, state.ξ.x, state.ξ.θ, flow, cache, state)
     return ∇ϕx
 end
 
@@ -698,7 +704,7 @@ function compute_gradient!(state::AbstractPDMPState,
         flow::ContinuousDynamics, cache)
     ∇ϕx = deterministic_gradient!(
         cache.∇ϕx, gradient_strategy, state, flow)
-    correct_gradient!(∇ϕx, state.ξ.x, state.ξ.θ, flow, cache)
+    _correct_gradient!(∇ϕx, state.ξ.x, state.ξ.θ, flow, cache, state)
     return ∇ϕx
 end
 
@@ -711,7 +717,7 @@ end
 
 function compute_gradient_for_reflection!(state::AbstractPDMPState, gradient_strategy::GradientStrategy, flow::ContinuousDynamics, cache)
     ∇ϕx = compute_gradient_for_reflection!(gradient_strategy, state.ξ.x, cache.∇ϕx)
-    correct_gradient!(∇ϕx, state.ξ.x, state.ξ.θ, flow, cache)
+    _correct_gradient!(∇ϕx, state.ξ.x, state.ξ.θ, flow, cache, state)
     return ∇ϕx
 end
 

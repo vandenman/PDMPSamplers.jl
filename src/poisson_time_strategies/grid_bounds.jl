@@ -155,14 +155,17 @@ function _compute_cell_bound!(Λ_vals::Vector, t_grid::Vector, y_vals::Vector, d
 end
 
 function _tangent_intersection_bound(tᵢ::Float64, tᵢ₊₁::Float64, yᵢ::Float64, yᵢ₊₁::Float64, dᵢ::Float64, dᵢ₊₁::Float64)
-    if abs(dᵢ - dᵢ₊₁) < 1e-9
-        mᵢ = yᵢ
-    else
-        x_intersect = (yᵢ₊₁ - yᵢ + dᵢ * tᵢ - dᵢ₊₁ * tᵢ₊₁) / (dᵢ - dᵢ₊₁)
-        x_clipped = clamp(x_intersect, tᵢ, tᵢ₊₁)
-        mᵢ = dᵢ * x_clipped + yᵢ - dᵢ * tᵢ
+    h = tᵢ₊₁ - tᵢ
+    Δ = yᵢ₊₁ - yᵢ
+    left, right = h*dᵢ, h*dᵢ₊₁
+    if !(min(left,right) <= Δ <= max(left,right)) || dᵢ == dᵢ₊₁
+        # The secant is outside the endpoint slopes, so an inflection can
+        # hide an interior peak. Cover both tangents across the whole cell.
+        # This is still a numerical estimate without a curvature certificate.
+        return max(yᵢ, yᵢ₊₁, yᵢ + left, yᵢ₊₁ - right)
     end
-    return max(yᵢ, yᵢ₊₁, mᵢ)
+    offset = (Δ - right) / (dᵢ - dᵢ₊₁)
+    return max(yᵢ, yᵢ₊₁, yᵢ + dᵢ*clamp(offset,0.0,h))
 end
 
 function propose_event_time(rng::Random.AbstractRNG, pcb::PiecewiseConstantBound, u::Real=rand(rng, Exponential()), refresh_rate::Real=0.0)

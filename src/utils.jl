@@ -51,12 +51,14 @@ struct VHVProvider{G,V,W<:Union{Nothing,AbstractVector}} <: AbstractRateDerivati
 end
 VHVProvider(grad, vhv) = VHVProvider(grad, vhv, nothing)
 
-struct GradientProvider{V,F,G,C} <: Function
+struct GradientProvider{V,F,G,C,S} <: Function
     θ::V
     flow::F
     gradient_strategy::G
     cache::C
+    state::S
 end
+GradientProvider(θ,flow,grad,cache) = GradientProvider(θ,flow,grad,cache,nothing)
 (p::GradientProvider)(x::AbstractVector) =
     compute_gradient!(x, p.θ, p.gradient_strategy, p.flow, p.cache)
 

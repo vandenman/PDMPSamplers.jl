@@ -84,7 +84,7 @@
 
         target = gen_data(Distributions.MvNormal, d, 100.0, μ_true, σ_true, Matrix{Float64}(I(d)))
 
-        flow = AdaptiveBoomerang(d)
+        flow = AdaptiveBoomerang(d; scheme=:diagonal)
         x0 = μ_true + randn(d)
         θ0 = PDMPSamplers.initialize_velocity(Random.default_rng(), flow, d)
         ξ0 = SkeletonPoint(x0, θ0)
@@ -134,7 +134,7 @@
         target = gen_data(Distributions.MvNormal, d, η)
         D = target.D
 
-        flow = AdaptiveBoomerang(d)
+        flow = AdaptiveBoomerang(d; scheme=:diagonal)
         x0 = mean(D) + randn(d)
         θ0 = PDMPSamplers.initialize_velocity(Random.default_rng(), flow, d)
         ξ0 = SkeletonPoint(x0, θ0)
@@ -170,7 +170,7 @@
         n = 200
         target = gen_data(LogisticRegressionModel, d, n)
 
-        flow = AdaptiveBoomerang(d)
+        flow = AdaptiveBoomerang(d; scheme=:diagonal)
         x0 = randn(d)
         θ0 = PDMPSamplers.initialize_velocity(Random.default_rng(), flow, d)
         ξ0 = SkeletonPoint(x0, θ0)
@@ -200,7 +200,7 @@
 
         D, κ, slab_target = gen_data(SpikeAndSlabDist{BetaBernoulli, ZeroMeanIsoNormal}, d)
 
-        flow = AdaptiveBoomerang(d; λref=1.0)
+        flow = AdaptiveBoomerang(d; scheme=:diagonal, λref=1.0)
         x0 = randn(d) .* 0.1
         θ0 = PDMPSamplers.initialize_velocity(Random.default_rng(), flow, d)
         ξ0 = SkeletonPoint(x0, θ0)

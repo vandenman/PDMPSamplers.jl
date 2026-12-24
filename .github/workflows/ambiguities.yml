@@ -1,0 +1,28 @@
+name: Julia method ambiguities
+
+on:
+  push:
+    branches-ignore: [main, revision]
+    paths: ['Project.toml', 'src/**.jl', 'ext/**.jl', '.github/workflows/ambiguities.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  ambiguities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+      - uses: julia-actions/cache@v3
+        with:
+          delete-old-caches: false
+      - name: Check dispatch before the full Aqua suite on pull requests
+        shell: julia --project=. --color=yes {0}
+        run: |
+          using Pkg
+          Pkg.instantiate()
+          using PDMPSamplers, Test
+          @test isempty(Test.detect_ambiguities(PDMPSamplers))

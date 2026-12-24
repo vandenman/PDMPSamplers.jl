@@ -76,6 +76,7 @@ include("poisson_time_strategies/grid_event_value_quadratic.jl")
 include("poisson_time_strategies/grid_event_dispatch.jl")
 include("poisson_time_strategies/grid_event_grid.jl")
 include("poisson_time_strategies/subsampled_gridthinning.jl")
+include("subsampling/product_logit.jl")
 include("poisson_time_strategies/thinning.jl")
 include("poisson_time_strategies/sticky.jl")
 # these need to be implemented/ fixed
@@ -92,7 +93,11 @@ include("adaptation/adaptation.jl")
 include("adaptation/block_reference.jl")
 include("adaptation/sparse_reference.jl")
 include("adaptation/relative_reference.jl")
+include("adaptation/regularization.jl")
 include("adaptation/laplace_reference.jl")
+include("adaptation/block_hessian.jl")
+include("adaptation/curvature.jl")
+include("dynamics/boomerang_face.jl")
 include("stopping_criteria.jl")
 
 include("sampler_cache.jl")
@@ -143,9 +148,11 @@ export
     LowRankMutableBoomerang,
     LowRankPrecision,
     AdaptiveBoomerang,
+    initial_position,
     laplace_reference,
     LaplaceReference,
     ReferenceAdaptation,
+    CurvatureAdaptation,
     PreconditionedDynamics,
     AbstractPreconditioner,
     DiagonalPreconditioner,

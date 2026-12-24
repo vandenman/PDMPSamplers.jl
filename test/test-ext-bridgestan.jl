@@ -3,6 +3,7 @@ using PDMPSamplers
 using Random
 using LinearAlgebra
 using Statistics
+using SparseArrays
 import JSON
 
 const _skip_bridgestan_extension_test = Sys.isapple() && Sys.ARCH == :aarch64 && get(ENV, "CI", "") == "true"
@@ -123,6 +124,23 @@ else
                 @test ref.center ≈ μ
                 @test ref.precision ≈ I
                 @test AdaptiveBoomerang(sm_unit).Γ ≈ ref.precision
+                @testset "BridgeStan structured curvature" begin
+                    graph = spdiagm(ones(d))
+                    for method in (:bridgestan, :finite_difference)
+                        opts = (; hessian_pattern=graph, hvp=method)
+                        a = CurvatureAdaptation(sm_unit; opts...)
+                        b = PDMPSamplers._copy_adapter(a)
+                        @test a.hessian.sm.stanmodel != b.hessian.sm.stanmodel
+                        @test isapprox(b.hessian(x_test), -graph; atol=1e-6)
+                        fit = laplace_reference(sm_unit; opts..., strict=true)
+                        @test fit.structure == :diagonal
+                        @test fit.precision ≈ ref.precision
+                        @test AdaptiveBoomerang(sm_unit; opts...).Γ ≈ ref.precision
+                    end
+                    @test_throws ArgumentError CurvatureAdaptation(sm_unit; hvp=:finite_difference)
+                    @test_throws ArgumentError CurvatureAdaptation(sm_unit; hessian_pattern=graph, hvp=:unknown)
+                    @test_throws DimensionMismatch CurvatureAdaptation(sm_unit; hessian_pattern=spzeros(d+1,d+1))
+                end
                 model_unit = PDMPModel(sm_unit; hvp=false)
                 out = zeros(d)
                 PDMPSamplers.compute_gradient!(model_unit.grad, x_test, out)

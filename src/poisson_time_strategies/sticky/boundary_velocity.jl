@@ -12,9 +12,7 @@ _velocity_preserving_sticky(::PreconditionedDynamics{
     <:Union{IdentityPreconditioner,DiagonalPreconditioner},<:ZigZag}) = true
 _velocity_preserving_sticky(::PreconditionedDynamics{
     <:Union{IdentityPreconditioner,DiagonalPreconditioner},<:BouncyParticle}) = true
-_velocity_preserving_sticky(::Boomerang{U,T,S,LT}) where {U,T,S,LT<:Diagonal} = true
-_velocity_preserving_sticky(::MutableBoomerang{U,T,S,LT}) where
-    {U,T,S,LT<:Diagonal} = true
+_velocity_preserving_sticky(::_VelocityPreservingBoomerang) = true
 _velocity_preserving_sticky(flow::PreconditionedDynamics{
     <:Union{IdentityPreconditioner,DiagonalPreconditioner},<:AnyBoomerang}) =
     _velocity_preserving_sticky(flow.dynamics)
@@ -25,23 +23,12 @@ function _boomerang_covariance_entry(flow::AnyBoomerang, i::Integer, j::Integer)
     return dot(view(ΣL, i, :), view(ΣL, j, :))
 end
 
-# Adaptive Boomerang uses a diagonal reference covariance in production.  Its
-# Cholesky factor is a `Diagonal`, so taking a row-wise dot product here is an
-# avoidable O(d) scan (and can allocate for some matrix wrappers).  Keep the
-# generic method above for dense metrics and specialize the diagonal cases.
 @inline function _boomerang_covariance_entry(
-        flow::Boomerang{U,T,S,LT}, i::Integer, j::Integer) where
-        {U,T,S,LT<:Diagonal}
+        flow::_VelocityPreservingBoomerang, i::Integer, j::Integer)
     return i == j ? abs2(flow.ΣL.diag[i]) : zero(eltype(flow.ΣL.diag))
 end
 
 @inline function _boomerang_covariance_entry(
-        flow::MutableBoomerang{U,T,S,LT}, i::Integer, j::Integer) where
-        {U,T,S,LT<:Diagonal}
-    return i == j ? abs2(flow.ΣL.diag[i]) : zero(eltype(flow.ΣL.diag))
-end
-
-@inline function _lowrank_boomerang_covariance_entry(
         flow::LowRankMutableBoomerang, i::Integer, j::Integer)
     lrp = flow.Γ
     # Σ[i,j] = D[i]1{i=j} + sum_k V[i,k]Λ[k]V[j,k], evaluated in O(r).
@@ -50,20 +37,6 @@ end
         value += lrp.V[i, k] * lrp.Λ[k] * lrp.V[j, k]
     end
     return value
-end
-
-_boomerang_covariance_entry(
-    flow::LowRankMutableBoomerang, i::Integer, j::Integer) =
-    _lowrank_boomerang_covariance_entry(flow, i, j)
-
-# `LowRankMutableBoomerang` is an alias for a `MutableBoomerang` whose first
-# type parameter is `LowRankPrecision`. If its stored factor is diagonal, the
-# two representation-specific methods above otherwise intersect ambiguously.
-# The precision representation is authoritative for this subtype.
-@inline function _boomerang_covariance_entry(
-        flow::MutableBoomerang{U,T,S,LT}, i::Integer, j::Integer) where
-        {U<:LowRankPrecision,T,S,LT<:Diagonal}
-    return _lowrank_boomerang_covariance_entry(flow, i, j)
 end
 
 function _invalidate_active_stratum_cache!(state::AbstractPDMPState)
@@ -76,11 +49,13 @@ function _invalidate_boundary_velocity_cache!(state::AbstractPDMPState)
     scratch.active_factor_valid = false
     scratch.factor_source = nothing
     scratch.factor_generation = zero(UInt)
+    scratch.reference_generation += one(UInt)
     return state
 end
 
 function _copy_compatible_boundary_cache!(dest::BoundaryVelocityScratch,
         src::BoundaryVelocityScratch)
+    dest.reference_generation = src.reference_generation
     d = length(src.cached_free)
     _ensure_product_boundary_scratch!(dest, d)
     copyto!(view(dest.canonical_signs, 1:d), view(src.canonical_signs, 1:d))
@@ -427,10 +402,7 @@ refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
     flow::Union{ZigZag,BouncyParticle}) =
     _refresh_preserved_sticky_velocity!(rng, state, flow)
 refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
-    flow::Boomerang{U,T,S,LT}) where {U,T,S,LT<:Diagonal} =
-    _refresh_preserved_sticky_velocity!(rng, state, flow)
-refresh_velocity!(rng::Random.AbstractRNG, state::StickyPDMPState,
-    flow::MutableBoomerang{U,T,S,LT}) where {U,T,S,LT<:Diagonal} =
+    flow::_VelocityPreservingBoomerang) =
     _refresh_preserved_sticky_velocity!(rng, state, flow)
 
 _boundary_proposal_clock_constant(flow::Union{ZigZag,BouncyParticle,AnyBoomerang,

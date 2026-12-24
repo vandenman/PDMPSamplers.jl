@@ -25,7 +25,10 @@ include(joinpath(@__DIR__,"helper-boomerang-audit.jl"))
     model = PDMPModel(8,FullGradient((g,x)->copyto!(g,x)))
     alg = Sticky(GridThinningStrategy(),ones(8))
     initial = SkeletonPoint(zeros(8),ones(8))
-    @test_throws ArgumentError P.initialize_state(Xoshiro(1),f,model,alg,0.,initial)
+    state = first(P.initialize_state(Xoshiro(1),f,model,alg,0.,initial))
+    @test state isa P.StickyPDMPState
+    @test all(state.free)
+    @test !P._velocity_preserving_sticky(f)
     @test_throws ArgumentError P.default_dynamics_adapter(f,1.,0.;
         options=P.BoomerangAdaptationOptions(center_nonstickable=false))
     @test_throws ArgumentError P.default_dynamics_adapter(f,1.,0.;variance_floor_mask=trues(8))

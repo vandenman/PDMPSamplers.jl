@@ -75,8 +75,8 @@ end
 
 # Keep the Laplace origin fixed during warmup, so moments can be integrated
 # directly on centered trajectories, including the first and last intervals.
-mutable struct ReferenceAdapter <: AbstractAdapter
-    const policy::ReferenceAdaptation
+mutable struct ReferenceAdapter{P} <: AbstractAdapter
+    const policy::P
     const x::Vector{Float64}
     const v::Vector{Float64}
     const zero::Vector{Float64}
@@ -87,13 +87,23 @@ mutable struct ReferenceAdapter <: AbstractAdapter
     updates::Int
 end
 ReferenceAdapter(n,p) = ReferenceAdapter(p,zeros(n),zeros(n),zeros(n),zeros(n),
-    p.strategy===:lowrank ? zeros(n,n) : zeros(0,0),0.,0.,0)
+    p isa ReferenceAdaptation && p.strategy===:lowrank ? zeros(n,n) : zeros(0,0),0.,0.,0)
 _boomerang_update_count(ad::ReferenceAdapter) = ad.updates
 _adaptation_update_count(ad::ReferenceAdapter) = ad.updates
 
+_warmup_position_stats(::AbstractAdapter) = nothing
+_warmup_position_stats(ad::BoomerangAdapter) = ad.stats
+function _warmup_position_stats(seq::SequenceAdapter)
+    for ad in seq.adapters
+        stats = _warmup_position_stats(ad)
+        isnothing(stats) || return stats
+    end
+    return nothing
+end
+
 _start_reference!(::AbstractAdapter,state,flow) = nothing
 function _start_reference!(ad::BoomerangAdapter,state,flow::MutableBoomerang)
-    ad.fitted && _boomerang_stats_update!(ad.stats,state,flow)
+    _boomerang_stats_update!(ad.stats,state,flow)
     nothing
 end
 function _start_reference!(seq::SequenceAdapter,state,flow)
@@ -104,6 +114,12 @@ end
 function _start_reference!(ad::ReferenceAdapter,state,flow)
     ad.x .= state.ξ.x .- flow.μ
     copyto!(ad.v,state.ξ.θ)
+    if state isa StickyPDMPState
+        # A frozen deviation is constant at -μ, not a harmonic orbit.
+        for i in eachindex(ad.x)
+            ad.zero[i] = state.free[i] ? 0.0 : ad.x[i]
+        end
+    end
     ad.last = state.t[]
     nothing
 end
@@ -132,11 +148,23 @@ function _finish_adaptation!(rng,ad::ReferenceAdapter,state,flow,grad,trace_mgr,
         C ./= t
         BLAS.ger!(-1/t^2,ad.first,ad.first,C)
         _fit_relative!(flow,C,t,ad.policy)
-        _fresh_velocity!(rng,state.ξ.θ,flow)
+        if state isa StickyPDMPState
+            draw_stratum_velocity!(rng,state,flow)
+        else
+            _fresh_velocity!(rng,state.ξ.θ,flow)
+        end
         _invalidate_boundary_velocity_cache!(state)
     end
     if ad.policy.mean
-        flow.μ .+= ad.first ./ (t+ad.policy.prior_time)
+        divisor = t + ad.policy.prior_time
+        limit = ad.policy.max_center_shift
+        if isfinite(limit)
+            # Bound the joint displacement in the fitted Gaussian metric.
+            # For unchanged precision this caps the Gaussian KL at limit²/2.
+            norm_Q = sqrt(max(0.0, dot(ad.first, flow.Γ, ad.first)))
+            divisor = max(divisor, norm_Q / limit)
+        end
+        flow.μ .+= ad.first ./ divisor
     end
     ad.updates += 1
     true

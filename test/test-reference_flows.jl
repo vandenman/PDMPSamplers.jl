@@ -19,7 +19,7 @@ end
     @test fit(noisy;structure=:sparse).precision == noisy
     @test fit(Matrix(2.0I,100,100) .+ .2).structure === :dense
     @test fit(Diagonal(ones(50))).structure === :diagonal
-    @test AdaptiveBoomerang(r).policy.strategy === :mean
+    @test AdaptiveBoomerang(r).policy.strategy === :fixed
     @test AdaptiveBoomerang(r).λref == .3
     @test AdaptiveBoomerang(4).λref == .1
     @test AdaptiveBoomerang(r;adapt=false).policy.strategy === :fixed
@@ -115,7 +115,7 @@ end
     end
     # With no events the entire first interval still contributes.
     r = fit(Diagonal(ones(2)))
-    f = AdaptiveBoomerang(r;λref=0.,prior_time=1.)
+    f = AdaptiveBoomerang(r;adapt=:mean,λref=0.,prior_time=1.)
     m = PDMPModel(2,FullGradient((g,x)->copyto!(g,x)),(g,x,v)->copyto!(g,v))
     ξ = SkeletonPoint(ones(2),zeros(2))
     only(pdmp_sample(ξ,f,m,GridThinningStrategy(),0.,1.,.5;seed=1,progress=false))
@@ -133,7 +133,19 @@ end
     P.adapt!(rng,ad,state,f,nothing,nothing)
     @test ad.stats.total_time == .5
     @test ad.workspace.first ≈ fill(sin(.5),8)
-    @test_throws ArgumentError P.default_dynamics_adapter(AdaptiveBoomerang(r),1.,0.,10.;can_stick=trues(8))
+    # Unfitted empirical warmup must include the initial inter-event segment too.
+    diagflow = @test_logs (:warn,r"Empirical covariance") AdaptiveBoomerang(8;scheme=:diagonal)
+    diagad = P.default_dynamics_adapter(diagflow,10.,0.)
+    start = P.PDMPState(2.,SkeletonPoint(ones(8),zeros(8)))
+    P._start_reference!(diagad,start,diagflow)
+    P.move_forward_time!(start,.5,diagflow)
+    P.adapt!(rng,diagad,start,diagflow,nothing,nothing)
+    @test diagad.stats.total_time == .5
+    @test diagad.stats.sum_x_dt ≈ fill(sin(.5),8)
+    sticky_flow = AdaptiveBoomerang(r;adapt=:mean)
+    sticky_ad = P.default_dynamics_adapter(sticky_flow,1.,0.,10.;can_stick=trues(8))
+    @test sticky_ad isa P.ReferenceAdapter
+    @test sticky_ad.policy.mean
     f = AdaptiveBoomerang(r;adapt=:lowrank,rank=3,contractions=1)
     m = PDMPModel(8,FullGradient((g,x)->copyto!(g,x)),(g,x,v)->copyto!(g,v))
     tr,st = only(pdmp_sample(ones(8),f,m,GridThinningStrategy(),0.,1.,0.;seed=5,progress=false))
@@ -144,6 +156,26 @@ end
     @test copy_f.Γ.base.Γ.Q !== f.Γ.base.Γ.Q
     @test copy_f.Γ.base.refresh_buffer !== f.Γ.base.refresh_buffer
     @test copy_f.Γ.tmp !== f.Γ.tmp
+end
+
+@testset "Bound the fitted centre in the reference metric" begin
+    Q = Matrix(fixture(:block,8,0.).Γ.Q)
+    for structure in (:dense, :sparse, :block, :diagonal)
+        ref = fit(Q; structure)
+        for limit in (Inf, 1.0, 0.1)
+            f = AdaptiveBoomerang(ref; adapt=:mean, max_center_shift=limit)
+            ad = P.default_dynamics_adapter(f, 1., 0., 10.)
+            ad.first .= 100.0
+            ad.duration = 10.0
+            raw = ad.first / (ad.duration + ad.policy.prior_time)
+            shift = sqrt(dot(raw, ref.precision, raw))
+            @test P._finish_adaptation!(Xoshiro(2), ad, nothing, f, nothing, nothing, nothing)
+            @test f.μ ≈ ref.center + min(1.0, limit / shift) * raw
+        end
+        @test_throws ArgumentError AdaptiveBoomerang(ref; max_center_shift=0.)
+        @test_throws ArgumentError AdaptiveBoomerang(ref; max_center_shift=NaN)
+        @test_throws ArgumentError AdaptiveBoomerang(ref; adapt=:fixed, max_center_shift=1.)
+    end
 end
 
 @testset "Recovery from a narrow, shifted Gaussian reference" begin
@@ -165,5 +197,54 @@ end
         @test maximum(abs,var(tr)./v .- 1) < .22
         @test abs(median(var(tr)./v)-1) < .09
     end
+end
+
+@testset "Gaussian second moments after short warmup" begin
+    # A two-way design with unit prior. Contrasts inform the coordinates,
+    # but the normalized common shift has exactly unit variance.
+    n, k = 10, 5
+    d = n+k
+    rng = Xoshiro(315)
+    a, b = randn(rng,n), randn(rng,k)
+    Q = Matrix{Float64}(I,d,d)
+    for i in 1:n, j in 1:k
+        p = inv(1 + exp(b[j]-a[i]))
+        w = p*(1-p)
+        Q[j,j] += w
+        Q[k+i,k+i] += w
+        Q[j,k+i] -= w
+        Q[k+i,j] -= w
+    end
+    Σ = inv(Symmetric(Q))
+    L = cholesky(Σ).L
+    u = fill(inv(sqrt(d)),d)
+    model = PDMPModel(d, FullGradient((g,x)->mul!(g,Q,x)), (g,x,v)->mul!(g,Q,v))
+    function sample(flow,rng,seed,warm)
+        start = SkeletonPoint(L*randn(rng,d),P.initialize_velocity(rng,flow,d))
+        tr,_ = only(pdmp_sample(start,flow,model,GridThinningStrategy(),
+            0.,120.,warm; seed,progress=false))
+        tr
+    end
+    function moments(tr)
+        m,C = mean(tr),cov(tr)
+        [mean((diag(C) .+ m.^2) ./ diag(Σ)), dot(u,C,u)+dot(u,m)^2]
+    end
+    @test_logs (:warn,r"Empirical covariance") AdaptiveBoomerang(d; scheme=:diagonal)
+    @test AdaptiveBoomerang(Diagonal(ones(d)),zeros(d)).policy.strategy === :fixed
+    results = map(1:40) do seed
+        rng = Xoshiro(50_000+seed)
+        tr = sample(AdaptiveBoomerang(d),rng,seed,30.)
+        @test tr.flow.Γ == I && iszero(tr.flow.μ)
+        # Freeze the empirical fit and restart independently from the target.
+        # This isolates invariance from the dependence induced by warmup.
+        rng = Xoshiro(50_000+seed)
+        empirical = P.MutableBoomerang(Diagonal(ones(d)),zeros(d),.3)
+        f = sample(empirical,rng,seed,30.).flow
+        @test f.Γ != I
+        frozen = Boomerang(copy(f.Γ),copy(f.μ),f.λref)
+        hcat(moments(tr),moments(sample(frozen,rng,seed+900,0.)))
+    end
+    ratios = mean(results)
+    @test all(x -> .9 < x < 1.1, ratios)
 end
 end
