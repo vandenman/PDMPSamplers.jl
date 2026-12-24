@@ -170,7 +170,7 @@ Hence the difference between the outgoing and incoming reflection rates is
 
 Its expectation over uniformly drawn subsets is ``v^\top\nabla U(\beta)``, which is the quantity needed to balance the deterministic motion in the stationary distribution.
 
-To simulate these events efficiently using [Poisson thinning](choosing-a-sampler.md#Poisson-time-strategy), we need an upper bound on the rates along the deterministic trajectory for every possible subset.
+To simulate these events efficiently using [Poisson thinning](what-are-pdmps.md#Simulating-the-event-times), we need an upper bound on the rates along the deterministic trajectory for every possible subset.
 A useful way to construct such a bound is to bound the contribution of each individual residual.
 The logistic function has a derivative of at most ``1/4``, which gives
 
@@ -373,8 +373,7 @@ Stan was run with 1000 warmup and 1000 sampling iterations using its default set
 The construction is useful beyond logistic regression whenever the gradient of the log likelihood decomposes into contributions that can be bounded and evaluated separately.
 For example, conditional on the person and item parameters in a binary item response model, the likelihood factors over individual responses and has a related logistic structure.
 The R interface constructs control variates and envelopes for supported brms regression models, including Bernoulli and binomial regressions with a logit link, Poisson regressions with a log link, Gaussian and categorical models.
-The [ordinal Markov random field worked example](examples/omrf.md) illustrates subsampling at the person level in a more involved model, including a custom Stan implementation in R.
-For custom models in Julia, the [extension interface](extension-interface.md) describes the functions needed to implement other residual envelopes.
+For custom models, see `SubsampledControlVariate` in the [Julia API reference](api.md) or `stan_subsampling()` in the [R function reference](r/reference.md).
 
 [^subsampling-variance]: Conditional on the data and ``\beta``, the covariance matrix of the gradient estimator is ``\frac{N^2}{m}(1-\frac{m}{N})\Sigma_g(\beta)``, where ``\Sigma_g(\beta)`` is the empirical covariance of the individual likelihood gradient contributions with denominator ``N-1``.
     For fixed ``m``, this grows quadratically with ``N`` if the covariance of the individual contributions remains of constant order.

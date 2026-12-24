@@ -13,35 +13,16 @@ makedocs(;
     authors = "Don van den Bergh",
     repo = "github.com/vandenman/PDMPSamplers.jl",
     plugins = [CitationBibliography(joinpath(@__DIR__, "src", "refs.bib"); style=:authoryear)],
+    # Only publish the guides that are ready. Draft Markdown files stay in src.
+    pagesonly = true,
     pages = [
         "Home" => "index.md",
         "Getting Started" => "getting-started.md",
         "What are PDMPs?" => "what-are-pdmps.md",
         "Variable Selection" => "variable-selection.md",
         "Subsampling" => "subsampling.md",
-        "Dependent Slabs" => "dependent-slabs.md",
-        "Choosing a Sampler" => "choosing-a-sampler.md",
-        "Worked Examples" => [
-        "Gaussian regression with adaptive dynamics" => "examples/regression.md",
-        "Stan targets and variable selection" => "examples/stan-workflows.md",
-        "RI-CLPM with dependent slabs" => "examples/riclpm.md",
-        "Ordinal MRF subsampling" => "examples/omrf.md",
-        ],
-        # These are too many to show, even on a laptop there are missing elements in the ribbon
-        # "Using Julia" => [
-        #     "Stan models" => "julia/stan.md",
-        #     "Turing.jl models" => "julia/turing.md",
-        # ],
-        # "Using R" => [
-        #     "Overview" => "r.md",
-        #     "Getting started" => "r/getting-started.md",
-        #     "Stan models" => "r/stan.md",
-        #     "brms models" => "r/brms.md",
-        #     "Results" => "r/results.md",
-        #     "Function reference" => "r/reference.md",
-        # ],
-        # "Extension Interface" => "extension-interface.md",
-        "API" => "api.md",
+        "Julia API" => "api.md",
+        "R API" => "r/reference.md",
     ],
     format = DocumenterVitepress.MarkdownVitepress(;
         repo = "github.com/vandenman/PDMPSamplers.jl",

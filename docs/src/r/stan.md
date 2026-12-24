@@ -1,12 +1,10 @@
 # Stan models from R
 
-`pdmp_model()` also accepts a path to Stan source or an already compiled Stan model,
-plus data as a list or a JSON file. Pass the model to `pdmp_sample()` with
-a flow and algorithm. PDMPSamplersR compiles Stan source through BridgeStan
-and runs the chosen PDMP sampler.
+If you already have a Stan model, you can supply its file path and data to `pdmp_model()`.
+The data can be an R list or a JSON file, and the package uses BridgeStan to compile the model and obtain gradients of the log posterior.
+From there, sampling works in the same way as for a manually specified gradient.
 
-The example below fits a normal mean with known observation scale. It avoids
-parameter constraints so the first result is easy to interpret:
+The following example estimates the mean of a normal distribution with known standard deviation one and a normal prior with mean zero and standard deviation two.
 
 :::tabs key:language
 
@@ -54,17 +52,14 @@ param_unc_names(stan_model)
 
 :::
 
-Stan runs on its unconstrained parameter scale. If a parameter has a
-constraint, such as a positive standard deviation, use
-`stan_parameter_mapping(stan_file, stan_data)` to check the coordinate order,
-then apply the appropriate transform before interpreting its summary. See
-[Reading R results](results.md) for transforms and draws.
+Stan models are sampled on their unconstrained parameter scale, just as when using Stan's built-in samplers internally.
+For a real parameter such as the mean in this example, the original and unconstrained scales are the same.
+For constrained parameters, use `stan_parameter_mapping(stan_file, stan_data)` to inspect the coordinate order and apply the appropriate transformation before computing posterior summaries.
+See [Reading R results](results.md) for examples of this workflow.
 
-For spike-and-slab selection, wrap the event-time strategy with `sticky()`
-and supply the release rates or a model prior. Correlated slabs use
-`aggregate_sticky()` with a slab prior such as `dense_gaussian_slab(...)`.
-Start with [Variable selection](../variable-selection.md) and
-[Dependent slabs](../dependent-slabs.md) for the statistical setup.
+For spike-and-slab selection, wrap the event-time strategy with `sticky()` and supply the release rates or a model prior.
+Correlated slabs use `aggregate_sticky()` with a slab prior such as `dense_gaussian_slab(...)`.
+Start with [Variable selection](../variable-selection.md) and [Dependent slab priors](../dependent-slabs.md) for the statistical setup.
 For large data sets, see [Subsampling](../subsampling.md).
 
 ```@raw html
@@ -72,9 +67,6 @@ For large data sets, see [Subsampling](../subsampling.md).
 and <a href="../r-api/reference/pdmp_sample.html" target="_self">sampling options</a>, including custom Stan subsampling.</p>
 ```
 
-The same help is available in R with
-`?PDMPSamplersR::pdmp_model` and `?PDMPSamplersR::pdmp_sample`.
+The same help is available in R with `?PDMPSamplersR::pdmp_model` and `?PDMPSamplersR::pdmp_sample`.
 
-For paired R and Julia examples, continue with [Stan targets and variable
-selection](../examples/stan-workflows.md), the [RI-CLPM](../examples/riclpm.md),
-or [ordinal MRF subsampling](../examples/omrf.md).
+For paired R and Julia examples, continue with [Stan targets and variable selection](../examples/stan-workflows.md), the [RI-CLPM](../examples/riclpm.md), or [ordinal MRF subsampling](../examples/omrf.md).

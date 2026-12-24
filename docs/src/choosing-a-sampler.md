@@ -1,36 +1,39 @@
 # Choosing a sampler
 
-A sampler in PDMPSamplers.jl has three parts:
+If you have used MCMC before, you may be familiar with choosing a sampler and perhaps tuning its step size, proposal distribution, or mass matrix.
+With PDMPs, we choose the dynamics, which determine how the particle moves through parameter space, and the event-time algorithm used to simulate the random events that interrupt its motion.
+We can also choose how the gradient of the log posterior is evaluated, for example by using a subsample of the data.
 
-1. the **dynamics**: how the process moves between events (`ZigZag`,
-   `BouncyParticle`, the Boomerang family);
-2. the **Poisson-time strategy**: how the next event time is simulated
-   (usually `GridThinningStrategy`), optionally wrapped in `Sticky` for
-   variable selection;
-3. the **gradient strategy**: full gradients, partial derivatives, or
-   subsampled gradients.
-
-This page gives rules of thumb for each choice. When in doubt, start with
-`AdaptiveBoomerang(d)` and `GridThinningStrategy()` in Julia, or
-`adaptive_boomerang()` and `grid_thinning_strategy()` in R, and run a warmup.
+For most models, `GridThinningStrategy()` in Julia or `grid_thinning_strategy()` in R is a good default for the event-time algorithm.
+In our experience, the Adaptive Boomerang tends to perform best when it learns a good reference distribution for the posterior during warmup.
+We therefore recommend starting with the Adaptive Boomerang for most models and allowing sufficient time for adaptation.
+The Zig-Zag can be particularly attractive when individual partial derivatives are much cheaper to compute than the full gradient.
 
 ## Dynamics
 
-| Dynamics | Moves | Works well when | Watch out for |
-| --- | --- | --- | --- |
-| `ZigZag` | straight lines; one velocity component flips at an event | partial derivatives are cheap; coordinates on similar scales | very different scales or strong correlations |
-| `BouncyParticle` | straight lines in any direction; velocity reflects off the gradient | correlated targets of moderate dimension | needs refreshment (`λref`) to be ergodic |
-| `Boomerang` | ellipses around a Gaussian reference ``\mathcal{N}(\mu, \Gamma^{-1})`` | the posterior is close to a known Gaussian | a poor reference makes it slow |
-| `AdaptiveBoomerang` | as `Boomerang`, but learns the reference during warmup | most models; a good default | needs a warmup period |
+Recall from [What are PDMPs?](what-are-pdmps.md) that the Zig-Zag and Bouncy Particle samplers move in straight lines between events, whereas the Boomerang sampler follows elliptical trajectories.
+The three dynamics use the gradients of the same target posterior, but they can differ considerably in how often the particle needs to change direction and how efficiently it explores the parameter space.
+
+| Dynamics | Motion between events | Useful property |
+| --- | --- | --- |
+| Zig-Zag | Straight lines, with individual velocity components flipping at events | Can exploit cheap partial derivatives |
+| Bouncy Particle | Straight lines, with reflection of the velocity at events | Rotation-invariant dynamics |
+| Boomerang | Elliptical trajectories around a Gaussian reference | Few reflections when the reference matches the posterior well |
+| Adaptive Boomerang | As Boomerang, with a reference learned during warmup | Learns posterior location, scale and potentially correlations during warmup |
 
 ### Boomerang
 
-The Boomerang moves along the elliptical orbits of a Gaussian reference
-distribution. If the posterior equals that Gaussian, there are no events
-other than refreshments; the closer the reference is to the posterior, the
-fewer gradient evaluations each unit of time costs. That makes it usually the
-most efficient choice, but only with a good reference. If you don't have one,
-use `AdaptiveBoomerang`, which estimates the mean and precision during warmup:
+Suppose we want to sample from a posterior that is approximately Gaussian.
+The Boomerang sampler uses a Gaussian reference distribution, written as ``\mathcal{N}(\mu,\Gamma^{-1})``, where ``\mu`` is the mean and ``\Gamma`` is the precision matrix.
+If the target posterior equals the reference distribution exactly, the elliptical dynamics preserve that distribution, and there are no reflection events (velocity refreshments can still occur).
+In general, the closer the reference distribution is to the target, the less frequently the sampler needs to reflect and evaluate gradients [Bierkens2020](@cite).
+
+There is a slight problem, of course, because when we start sampling we typically don't know the mean or covariance of the posterior.
+`AdaptiveBoomerang` in Julia and `adaptive_boomerang()` in R estimate the reference distribution during warmup, much like learning a mass matrix during the warmup of Hamiltonian Monte Carlo.
+The reference is then fixed for the main run.
+
+To illustrate this, let's sample from a 10-dimensional normal distribution with mean two in each dimension and covariance ``\Sigma_{ij}=0.9^{|i-j|}``.
+The correlations between neighboring parameters are quite strong, so using a reference that can account for these correlations may be advantageous.
 
 :::tabs key:language
 
@@ -79,61 +82,62 @@ round(mean(result), digits = 2)
 
 :::
 
-The diagonal scheme is cheapest per event; the dense scheme pays off when the
-posterior has strong correlations. On this target, the diagonal scheme needs
-a run about ten times as long to reach the same accuracy.
+The estimates should be close to two for all ten parameters.
+The example uses a full-rank reference covariance, which allows the reference to account for correlations between the parameters.
+You can also try diagonal adaptation in both languages and low-rank adaptation in Julia.
+A diagonal reference is relatively cheap to estimate and update, while the full-rank scheme can represent arbitrary correlations but is more expensive, especially as the number of parameters increases.
+The low-rank scheme can be a useful compromise when a small number of directions account for much of the dependence between parameters.
+
+To compare the schemes in practice, run them on the same model and compare the effective sample size for the parameters of interest relative to the runtime, including warmup if it is substantial.
+A sampler that travels quickly through continuous PDMP time can still be computationally expensive if each event requires many gradient evaluations.
 
 ### Zig-Zag
 
-The Zig-Zag flips one velocity component at a time, and each component has
-its own event rate. With `CoordinateWiseGradient` and `ThinningStrategy`, an
-event needs only the partial derivative of one coordinate. This pays off when
-partial derivatives are much cheaper than the full gradient, for example when
-each parameter depends on only a few others. With full gradients the
-advantage disappears.
+At each reflection event in the Zig-Zag sampler, a single element of the velocity changes sign.
+In the standard Zig-Zag, all velocity components have absolute magnitude one, which can be inconvenient when some parameters have much larger posterior standard deviations than others.
+For example, the sampler can traverse a narrow posterior region very frequently while taking a long time to traverse a wide one.
+We can rescale the velocities using `PreconditionedZigZag(d; scale=σ)` in Julia or `preconditioned_zigzag()` with an appropriate diagonal covariance in R, where the scale vector in Julia can be set using rough estimates of the posterior standard deviations.
 
-Every coordinate moves at unit speed, so coordinates on very different scales
-mix at very different rates. `PreconditionedZigZag(d; scale=σ)` rescales the
-speeds; set `σ` to rough posterior standard deviations.
+A particular advantage of the Zig-Zag is that its reflection rate for one coordinate depends on the partial derivative for that coordinate.
+If the model has many parameters but each parameter depends on only a few others, computing a single partial derivative can be much cheaper than computing the full gradient.
+In Julia, `CoordinateWiseGradient` with `ThinningStrategy` allows us to exploit this when suitable bounds are available.
+The usual full-gradient interface can also be used with the Zig-Zag.
 
 ### Bouncy Particle
 
-The Bouncy Particle sampler moves in any direction and reflects the velocity
-off the gradient at an event. It needs refreshment of the velocity to explore
-the whole space; `BouncyParticle(d, λref)` sets the rate. It is rotation
-invariant, which helps with correlated targets, and `PreconditionedBPS`
-rescales it like the preconditioned Zig-Zag.
+The Bouncy Particle sampler changes the entire velocity vector at a reflection event.
+Unlike the standard Zig-Zag, there is no preferred coordinate direction, so a rotation of the parameter space leaves the form of the dynamics unchanged.
+The sampler also refreshes the velocity at random times to help explore the full parameter space.
+The refreshment rate is set using `BouncyParticle(d, λref)` in Julia or the `refresh_rate` argument of `bouncy_particle()` in R.
+Just like the Zig-Zag, the Bouncy Particle can be preconditioned to account for different scales of the parameters.
 
 ## Poisson-time strategy
 
-- `GridThinningStrategy()` is the default. It builds an upper bound on the
-  event rate along the trajectory from gradient and curvature evaluations, so
-  you don't supply bounds. It uses Hessian-vector products when the model
-  provides them, and finite differences of gradients otherwise.
-- `ThinningStrategy(GlobalBounds(c, d))` or
-  `ThinningStrategy(LocalBounds(c))` thins against bounds you supply. Use
-  it when you know good bounds, or with `CoordinateWiseGradient`.
-- `Sticky(alg, κ)` and `AggregateSticky(alg, clock, can_stick)` wrap one of the
-  above for spike-and-slab variable selection; see
-  [Variable selection](variable-selection.md) and
-  [Dependent Slabs](dependent-slabs.md).
+For each reflection event, we need to sample a waiting time from the rate function along the deterministic trajectory of the particle.
+We can do this using *Poisson thinning*, in which we sample candidate event times from an upper bound on the rate function and accept each candidate with a probability given by the actual rate divided by the bound.
+The closer the bound is to the true rate, the fewer candidates are rejected.
 
-## Subsampling
+`GridThinningStrategy()` constructs bounds using gradient and curvature evaluations on a grid along the trajectory.
+With a model that provides a Hessian-vector product, the strategy can use that to evaluate directional curvature.
+Otherwise, it estimates curvature from gradient evaluations.
+It works with the usual model interfaces, including Stan, Turing.jl and brms.
+The grid size and maximum time horizon are configurable, but the default settings are a reasonable starting point.
+As with other thinning algorithms, the required upper bounds must dominate the actual rates for the method to simulate the intended process.
 
-With many observations, most of the cost of an event is the gradient over all
-of them. `SubsampledControlVariate` replaces it by an unbiased estimate from a
-small batch of `m` observations, centred at a reference point (the anchor)
-near the posterior mode. The sampler remains exact: subsampling changes the
-cost, not the target.
+For models where we can derive a good bound analytically, `ThinningStrategy(GlobalBounds(c, d))` or `ThinningStrategy(LocalBounds(c))` in Julia lets us supply the bound information ourselves.
+R exposes a curvature bound through `thinning_strategy(c0)`.
+The [worked Stan examples](examples/stan-workflows.md) show how we can use both approaches with the same model.
 
-Subsampling helps when
+For variable selection we wrap the event-time strategy with `Sticky` or `AggregateSticky` in Julia, or `sticky()` and `aggregate_sticky()` in R.
+This adds the stick and unstick events required for spike-and-slab priors, alongside the reflection and refreshment events of the chosen dynamics.
+See [Variable selection](variable-selection.md) for independent slabs and [Dependent slab priors](dependent-slabs.md) for joint Gaussian slabs.
 
-- the number of observations is large;
-- the posterior is concentrated, so the anchor stays close to where the
-  sampler spends its time;
-- the gradient of a single observation is cheap.
+## When to use subsampling
 
-For small data sets or diffuse posteriors the overhead of the control variate
-and the looser rate bounds outweigh the savings; use full gradients. The
-[Subsampling](subsampling.md) page works through an example. From R,
-[PDMPSamplersR](r.md) sets up subsampling for regression models and Stan models.
+If the number of observations is large, evaluating the full likelihood gradient at each candidate event can become expensive.
+For suitable models, control-variate subsampling replaces this gradient with an unbiased estimate based on a small batch of observations, using a reference point (the anchor) to reduce its variance.
+The event mechanism must use valid bounds for the possible subsamples in order to target the same posterior as the full-gradient sampler.
+
+Subsampling is especially attractive when the gradient is a sum of many inexpensive contributions and the posterior is concentrated around the anchor.
+For smaller data sets or diffuse posteriors, the extra preprocessing and rejected event proposals may outweigh the savings from subsampling.
+The [subsampling tutorial](subsampling.md) illustrates the method with logistic regression in Julia and R.

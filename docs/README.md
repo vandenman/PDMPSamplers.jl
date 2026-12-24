@@ -4,6 +4,8 @@ The Julia and R guides and the R function reference are published as one site.
 Documenter/VitePress builds the guides; pkgdown builds the R reference from
 the R package's help files.
 
+The published guides are listed in `docs/make.jl`. With `pagesonly = true`, draft Markdown files can remain in `docs/src/` until they are added to that list.
+
 ## Setup
 
 Install Julia, R, Quarto, and Pandoc, then run:

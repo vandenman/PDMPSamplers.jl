@@ -1,38 +1,26 @@
 # Using PDMPSamplers from R
 
-[PDMPSamplersR](https://github.com/vandenman/PDMPSamplersR) runs the Julia
-samplers from R. This is the starting point for R users of these docs. The
-samplers and the underlying ideas are shared across both languages; the pages
-in this section explain the R interface.
+[PDMPSamplersR](https://github.com/vandenman/PDMPSamplersR) makes the PDMP samplers available from R through the Julia backend.
+You can use an R function that computes the negative gradient of the log posterior, write your model in Stan, or use familiar brms model formulas.
+The guides on this site cover the same samplers in both languages and generally provide R and Julia code side by side.
 
-## Start here
+## Getting started
 
-1. [Install and run a first sampler](r/getting-started.md) with an R gradient
-   function.
-2. [Sample a Stan model](r/stan.md) through BridgeStan, or [fit a brms
-   model](r/brms.md) and get a `brmsfit` result.
-3. [Read the result](r/results.md): continuous-time summaries, chains, and
-   draws for plotting.
+1. [Install PDMPSamplersR](r/getting-started.md) and set up its Julia environment.
+2. [Sample a Stan model](r/stan.md) or [fit a brms model](r/brms.md) using the model interface you prefer, or use a manually specified gradient as in [Getting started](getting-started.md).
+3. [Read the result](r/results.md) to learn how to obtain posterior summaries and draws from the continuous-time path.
 
-For the methods themselves, see [What are PDMPs?](what-are-pdmps.md) and
-[Choosing a sampler](choosing-a-sampler.md). [Variable selection](variable-selection.md),
-[dependent slabs](dependent-slabs.md), and [subsampling](subsampling.md) cover
-features available through the R interface as well. Each R page links to the
-relevant shared guide.
+For an introduction to the sampling methods, see [What are PDMPs?](what-are-pdmps.md) and [Choosing a sampler](choosing-a-sampler.md).
+The tutorials on [variable selection](variable-selection.md), [dependent slab priors](dependent-slabs.md), and [subsampling](subsampling.md) explain the statistical motivation for each method and show how to use it from R.
 
 ## Worked examples in both languages
 
-- [Stan targets and variable selection](examples/stan-workflows.md): normal
-  targets, Bernoulli and beta-binomial inclusion, correlated slabs, logistic
-  regression, and a two-sample Bayes factor.
-- [RI-CLPM with dependent slabs](examples/riclpm.md): the same Stan model and
-  data with Zig-Zag, Bouncy Particle, and Adaptive Boomerang.
-- [Ordinal MRF subsampling](examples/omrf.md): person-level subsampling from R
-  and a native Julia control variate for the same all-active target.
+- [Gaussian regression with adaptive dynamics](examples/regression.md) fits a regression using brms and demonstrates the Adaptive Boomerang.
+- [Stan targets and variable selection](examples/stan-workflows.md) covers normal targets, independent and correlated spike-and-slab priors, logistic regression, and a two-sample Bayes factor.
+- [Variable selection in a RI-CLPM](examples/riclpm.md) illustrates dependent slabs for cross-lagged effects using three different dynamics.
+- [Ordinal Markov random field subsampling](examples/omrf.md) illustrates person-level subsampling and network edge selection.
 
 ## R function reference
 
-The [function reference](r/reference.md) lists every exported R function and
-its arguments, generated from the package help files. In an R session, the
-same help is available with `?PDMPSamplersR::pdmp_sample` or
-`?PDMPSamplersR::brm_pdmp`.
+The [function reference](r/reference.md) lists the available R functions and their arguments, generated from the package help files.
+You can access the same help from R, for example with `?PDMPSamplersR::pdmp_sample` or `?PDMPSamplersR::brm_pdmp`.

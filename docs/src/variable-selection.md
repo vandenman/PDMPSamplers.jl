@@ -332,7 +332,6 @@ The two columns agree to within Monte Carlo error.
 
 ## Next steps
 
-- Correlated slab priors and beta-binomial model priors are covered in
-  [Dependent Slabs](dependent-slabs.md).
-- Other dynamics work the same way; replace `ZigZag(d)` with, for example,
-  `AdaptiveBoomerang(d)`. See [Choosing a sampler](choosing-a-sampler.md).
+- Dependent Gaussian slabs and beta-binomial model priors are also supported.
+  See the [Julia API reference](api.md) or [R function reference](r/reference.md) for the corresponding constructors.
+- Other dynamics can also be used for variable selection, for example `AdaptiveBoomerang(d)` in Julia or `adaptive_boomerang(d)` in R.

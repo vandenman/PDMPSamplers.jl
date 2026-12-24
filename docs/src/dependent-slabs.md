@@ -1,71 +1,76 @@
-# Dependent Slabs
+# Dependent slab priors
 
-This page assumes you know the basic sticky sampler from the
-[Variable selection](variable-selection.md) tutorial, which uses independent
-slabs.
-The [RI-CLPM example](examples/riclpm.md) shows the same correlated slab
-Stan model sampled from R and Julia.
+In the [variable selection](variable-selection.md) tutorial, we assumed that the regression coefficients have independent spike-and-slab priors.
+Sometimes it makes sense to specify a joint prior on the coefficients, for example when we expect the effects of two related predictors to be similar.
+PDMPSamplers supports this through dependent Gaussian slab priors, which can be combined with independent or dependent priors on the inclusion indicators.
 
-Dependent slab support is intended for sticky variable-selection samplers where the active coefficients have a joint Gaussian slab prior.
-Users should normally construct a model prior, a Gaussian slab prior, and an `AggregateSticky` strategy with a `GridThinningStrategy` inner clock.
-In R, `aggregate_sticky(grid_thinning_strategy(), model_prior, slab)` constructs the corresponding strategy.
-In Julia, choose the clock with `default_aggregate_unstick_clock(slab, model_prior, flow)`;
-the flow-aware form selects the clock that matches the dynamics (see the table
-of clocks below).
+## Specifying the prior
 
-## Support matrix
+Suppose we have two regression coefficients, with a bivariate normal slab.
+When both predictors are included, the prior on the regression coefficients is
 
-All listed dynamics are supported. They differ in how a frozen coordinate is
-released (see below). Both release laws are exact and covered by correctness
-tests. The boundary-proposal law is only needed for dynamics with correlated
-velocities, so it has seen less use than the stored-velocity law.
+```math
+\begin{pmatrix}\beta_1\\\beta_2\end{pmatrix}\mid \gamma_1=\gamma_2=1
+\sim \mathcal{N}\left(\begin{pmatrix}0\\0\end{pmatrix},
+\begin{pmatrix}1&\rho\\\rho&1\end{pmatrix}\right).
+```
 
-| Dynamics | Aggregate sticky support | Release velocity |
-| --- | --- | --- |
-| `ZigZag` | supported | stored velocity |
-| `BouncyParticle` | supported | stored velocity |
-| `Boomerang`, `MutableBoomerang`, and `AdaptiveBoomerang` with a diagonal covariance | supported | stored velocity |
-| `Boomerang`-family dynamics with a dense or low-rank covariance | supported | boundary proposal |
-| Identity- or diagonal-preconditioned `ZigZag` and `BouncyParticle` | supported | stored velocity |
-| Identity- or diagonal-preconditioned Boomerang-family dynamics | supported | as the underlying Boomerang |
-| Dense-preconditioned `ZigZag` and `BouncyParticle` | supported | boundary proposal |
+If ``\rho>0``, there is a priori dependence between the signs and magnitudes of the two effects.
+When only the first predictor is included, the sampler uses the marginal prior ``\beta_1\sim\mathcal{N}(0,1)`` and holds ``\beta_2`` at zero.
+More generally, let ``A`` denote the set of included predictors and let ``\mu`` and ``\Sigma`` be the mean and covariance of the Gaussian slab for the full model.
+The prior for the coefficients in the current model is
 
-Two release laws are used:
+```math
+\beta_A\mid A \sim \mathcal{N}(\mu_A,\Sigma_{AA}),\qquad \beta_j=0\quad (j\notin A).
+```
 
-- **Stored velocity.** When a coordinate sticks at zero, its velocity is
-  stored, and it is released with that same velocity. The release rate of a
-  frozen coordinate is proportional to the absolute value of its stored
-  velocity.
-- **Boundary proposal.** For dynamics with correlated velocities, a frozen
-  coordinate is released with a velocity drawn from the conditional boundary
-  law of the flow. Its release rate uses the corresponding expected speed.
+Here ``\mu_A`` and ``\Sigma_{AA}`` select the elements of the mean and covariance corresponding to the included predictors.
+The likelihood is evaluated using the full vector of coefficients, with excluded coefficients set to zero as usual.
 
-For preconditioned Boomerang-family dynamics, log-linear Gaussian scale slabs
-use `HarmonicLogLinearAggregateClock`; other slabs use the exact fallback.
+Dependence between the regression coefficients and dependence between the inclusion indicators are separate choices.
+For example, we could assign each predictor an independent probability of inclusion of 0.3, even though its coefficient is drawn from a correlated slab when included.
+Alternatively, we can assign a common inclusion probability ``p\sim\operatorname{Beta}(a,b)`` and let the inclusion indicators be independent Bernoulli random variables conditional on ``p``.
+After integrating out ``p``, the number of included predictors has a beta-binomial prior distribution.
+This allows the probability of including a predictor to depend on how many other predictors are included.
 
-The supported aggregate clocks are:
+## How the sticky sampler works
 
-| Clock | Supported dynamics | Notes |
-| --- | --- | --- |
-| `SummedRateClock` | all supported dynamics/providers | Supported exact baseline; numerical integration is used for time-varying rates. |
-| `LinearGaussianAggregateClock` | linear dynamics with fixed-covariance Gaussian slabs | Accelerated; other supported dynamics use exact fallback. |
-| `ExponentialSumAggregateClock` | linear dynamics with log-linear independent Gaussian scales | Accelerated; other supported dynamics use exact fallback. |
-| `HarmonicLogLinearAggregateClock` | Boomerang-family flows (also diagonally preconditioned) with log-linear Gaussian scale slabs | Certified piecewise-constant thinning bound on finite horizons; infinite horizons use the exact fallback. |
+The mechanics of sticking and unsticking are similar to those for independent slabs.
+Whenever a selectable coefficient reaches zero, it sticks there and is excluded from the model.
+The sampler needs to take into account two things when it moves between models with dependent slabs.
 
-Every accelerated clock falls back to the exact `SummedRateClock` for
-dynamics it has no specialized method for.
+First, the gradient of the log posterior for the remaining coefficients changes because the marginal slab changes with the set of included predictors.
+For example, when both coefficients are active, the slab gradient involves the inverse of the full covariance matrix, whereas when only one coefficient is active its slab gradient involves just its marginal variance.
+The software takes care of this by adjusting the gradient of the full model whenever a coefficient sticks or unsticks.
 
-The public, user-facing constructors are the model priors `BernoulliModelPrior`
-and `BetaBernoulliModelPrior`, and the slabs `DenseGaussianSlab`,
-`ExchangeableGaussianSlab` (including mean zero), and
-`LogLinearGaussianScaleSlab`.
+Second, the rate at which an excluded coefficient is released depends on the current values of the included coefficients.
+For independent slabs, it sufficed to use the slab density of that coefficient at zero together with its prior inclusion odds.
+For dependent slabs, the corresponding quantity for releasing coefficient ``j`` is
 
-## Complete example
+```math
+\kappa_j(A,\beta_A)=\underbrace{\frac{\Pr(A\cup\{j\})}{\Pr(A)}}_{\text{Prior model odds}}\times\underbrace{p(\beta_j=0\mid\beta_A)}_{\text{Conditional slab density}}.
+```
 
-This example has two selectable regression coefficients and one nuisance
-coefficient. The posterior negative gradient passed to `DependentSlabTarget`
-contains the likelihood, nuisance prior, and the coherent slab with **all beta
-coefficients active**.
+The conditional density is obtained from the full Gaussian slab.
+In our bivariate example, if the first coefficient is already active, the conditional slab for the second coefficient is ``\mathcal{N}(\rho\beta_1,1-\rho^2)``, and we evaluate this density at zero.
+As the first coefficient moves, this density changes, and thus so does the release rate.
+For the standard Zig-Zag, the release rate is ``\kappa_j(A,\beta_A)`` because the stored speed is one.
+For other dynamics the rate also accounts for the velocity law.
+
+Since the release rates can change continuously as other coefficients move, the sampler needs a strategy that simulates these time-varying rates.
+`AggregateSticky` in Julia and `aggregate_sticky()` in R provide this functionality.
+They compute the total release rate and select which coefficient to release when a release event occurs.
+
+## Example
+
+Let's consider a linear regression with two selectable coefficients ``\beta_1`` and ``\beta_2`` and one coefficient ``\alpha`` that is always included.
+The three columns of the design matrix correspond to the coefficients in this order, and we assume a known residual standard deviation of one.
+We specify a bivariate Gaussian slab for the two selectable coefficients, with prior inclusion probabilities of 0.3 each, and a standard normal prior for ``\alpha``.
+
+The example specifies the negative gradient of the full posterior, including the joint Gaussian slab as if both coefficients were included.
+In Julia, `DependentSlabTarget` combines that gradient with the slab and model prior and `default_aggregate_unstick_clock` selects the release clock for the chosen flow.
+In R, the same information is supplied through `pdmp_model()` and `aggregate_sticky()`.
+The Boolean mask `can_stick` refers to all three coefficients, while the prior on the inclusion indicators refers only to the two selectable coefficients.
 
 :::tabs key:language
 
@@ -148,8 +153,8 @@ inclusion_probs(result)[beta]
 
 :::
 
-To see which coefficients are active over time, discretize the path. A frozen
-coefficient is exactly zero:
+The first two posterior inclusion probabilities tell us how much of the main run each selectable coefficient spent away from zero.
+We can also inspect the sequence of models visited by discretizing the path at regular times.
 
 :::tabs key:language
 
@@ -171,32 +176,57 @@ active[1:5, ]
 
 :::
 
-Do not pass a gradient that simply omits the slab, and do not use an ordinary
-posterior gradient directly after coefficients freeze. On an active face, a
-dependent slab induces a conditional prior for the remaining coefficients.
-`DependentSlabTarget` obtains that face target by subtracting the all-active
-slab contribution and adding the correct active-face contribution. Skipping the
-wrapper generally samples the wrong active-face distribution.
+As in the independent-slab example, the rows of `active` identify the predictors included at each discretized time point.
+The important difference is that the sampler automatically adjusts the release rates and prior gradient as the set of included coefficients changes.
+The full posterior gradient must include the same joint slab distribution that was specified to the sampler, so that the software can replace that contribution with the marginal slab for the currently included coefficients.
 
-## Index and mask conventions
+For an application with a more realistic statistical model, see the [random-intercept cross-lagged panel model](examples/riclpm.md).
 
-- `beta_indices(slab)` maps beta-block positions to full-state coordinates.
-- `can_stick` and the sampler state's `free` mask always have length `d`.
-- Active/stickable beta masks have length `length(beta_indices(slab))` and use
-  beta-block order, not full-state order.
-- `can_stick` may select any subset of `stickable_coordinates(clock)`, but may
-  not select nuisance or other unsupported coordinates. This is checked during
-  sampler initialization, before any event is scheduled.
-- `stickable_coordinates(clock)` itself must return a vector of unique integer
-  full-state coordinates in `1:d`; the entire vector is validated even when
-  `can_stick` selects only a subset. Custom aggregate clocks must implement
-  this extension method explicitly.
-- For dynamics with a non-factorized trace (`BouncyParticle` and the Boomerang
-  family), `trace.free_masks[i, n] == false` means coordinate `i` is frozen at
-  zero at stored event `n`.
+## Selecting coefficients
 
-For fixed-covariance providers, active-face cache entries are keyed by the
-beta-block active mask. Any active-set transition invalidates the old stratum
-entry before rescheduling. State-dependent providers return no active-set-only
-cache key because their boundary quantities must also follow the continuous
-state.
+The slab mean, covariance and inclusion probabilities refer to the coefficients listed in the slab specification, in the same order.
+The `can_stick` mask has one entry for every parameter in the full model, including nuisance parameters, and can select any subset of the slab coefficients.
+For a Stan model in R, the slab coordinates and `can_stick` can also be supplied by parameter name.
+Use `stan_parameter_mapping()` to inspect the names and indices of the unconstrained parameters, or `param_unc_names()` from BridgeStan in Julia.
+
+## Supported dynamics and prior distributions
+
+The dynamics listed below differ in how a frozen coefficient is released.
+The stored-velocity rule applies to dynamics with independent velocity components, while the boundary proposal rule accommodates correlated velocity components.
+
+| Dynamics | Aggregate sticky support | Release velocity |
+| --- | --- | --- |
+| `ZigZag` | supported | stored velocity |
+| `BouncyParticle` | supported | stored velocity |
+| `Boomerang`, `MutableBoomerang`, and `AdaptiveBoomerang` with a diagonal covariance | supported | stored velocity |
+| `Boomerang`-family dynamics with a dense or low-rank covariance | supported | boundary proposal |
+| Identity- or diagonal-preconditioned `ZigZag` and `BouncyParticle` | supported | stored velocity |
+| Identity- or diagonal-preconditioned Boomerang-family dynamics | supported | as the underlying Boomerang |
+| Dense-preconditioned `ZigZag` and `BouncyParticle` | supported | boundary proposal |
+
+The two release mechanisms work as follows.
+
+- **Stored velocity.** When a coefficient freezes, its velocity is stored.
+  The coefficient is released using the currently stored velocity, and the release rate is proportional to its absolute magnitude.
+- **Boundary proposal.** For dynamics with correlated velocities, a frozen coefficient is released with a velocity drawn from the boundary law of the flow.
+  The release rate uses the corresponding expected speed.
+
+The sampler automatically chooses an appropriate release clock from the slab and dynamics.
+For readers interested in the implementation, the available clocks are listed below.
+
+::: details Release clocks
+
+| Clock | Supported dynamics | Notes |
+| --- | --- | --- |
+| `SummedRateClock` | all supported dynamics/providers | Uses numerical integration for time-varying rates. |
+| `LinearGaussianAggregateClock` | linear dynamics with fixed-covariance Gaussian slabs | Accelerated clock with the general clock as fallback. |
+| `ExponentialSumAggregateClock` | linear dynamics with log-linear independent Gaussian scales | Accelerated clock with the general clock as fallback. |
+| `HarmonicLogLinearAggregateClock` | Boomerang-family flows (also diagonally preconditioned) with log-linear Gaussian scale slabs | Certified piecewise-constant thinning bound on finite horizons, with the general clock used on infinite horizons. |
+
+Every accelerated clock falls back to `SummedRateClock` for dynamics for which it has no specialized method.
+
+:::
+
+The package supports dense Gaussian slabs, exchangeable Gaussian slabs with a common mean and covariance of the form ``uI+v\mathbf{1}\mathbf{1}^\top``, and Gaussian slabs with standard deviations that depend on other parameters through a log-linear model.
+Their Julia constructors are `DenseGaussianSlab`, `ExchangeableGaussianSlab`, and `LogLinearGaussianScaleSlab`, respectively.
+The corresponding R constructors are `dense_gaussian_slab()`, `exchangeable_gaussian_slab()`, and `loglinear_gaussian_scale_slab()`.

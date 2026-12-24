@@ -1,6 +1,30 @@
 # Gaussian regression with adaptive dynamics
 
-Both languages fit the same regression with Gaussian coefficient priors and a half-normal prior on the residual standard deviation.
+In this example, we fit a simple Bayesian linear regression with an unknown residual variance.
+This illustrates how to use the Adaptive Boomerang when we know relatively little about the shape of the posterior before sampling.
+We specify the regression model using Turing.jl in Julia and brms in R.
+
+## Model
+
+Suppose we observe a response ``y_i`` and a predictor ``x_i`` for each of 100 observations.
+We assume
+
+```math
+\begin{aligned}
+y_i\mid \alpha,\beta,\sigma &\sim \mathcal{N}(\alpha+\beta x_i,\sigma^2),\\
+\alpha,\beta &\sim \mathcal{N}(0,5^2),\\
+\sigma &\sim \operatorname{HalfNormal}(5).
+\end{aligned}
+```
+
+The intercept and slope have independent normal priors, and the residual standard deviation has a half-normal prior so that it is positive.
+We use the same fixed data in both languages, with a linear trend of intercept one and slope 0.8 and a sinusoidal deviation around the trend.
+
+## Sampling
+
+We run two chains with 2,000 time units of warmup and 10,000 time units of sampling each.
+During warmup, the Adaptive Boomerang estimates the mean and precision of a Gaussian reference distribution for the posterior.
+The model interfaces take care of automatic differentiation, so we can specify the statistical model directly.
 
 :::tabs key:language
 
@@ -53,3 +77,12 @@ summary(fit)
 ```
 
 :::
+
+## Interpreting the results
+
+The estimates of the intercept and slope should be close to one and 0.8, respectively.
+In Julia, the positive standard deviation is sampled on an unconstrained scale, so `LowerBoundTransform(0.0)` maps it back to its original scale before computing the posterior mean.
+In R, the `brmsfit` object already provides the parameters on their original scales, and we can use the familiar brms methods to summarize or plot the posterior.
+
+For an applied analysis, check whether independent chains give similar estimates and whether the effective sample sizes are large enough for the quantities you want to report.
+See [Choosing a sampler](../choosing-a-sampler.md) for a discussion of alternative dynamics and [Getting started](../getting-started.md#Reading-the-result) for summaries of continuous-time paths.

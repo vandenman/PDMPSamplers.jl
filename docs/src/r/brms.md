@@ -1,30 +1,28 @@
 # brms models
 
-`brm_pdmp()` uses PDMPSamplers.jl as a backend for a brms model. It returns a
-`brmsfit`, so familiar brms summaries and plots work on its discretized draws.
+If you already use brms for Bayesian regression models, you can fit the same model with a PDMP sampler using `brm_pdmp()`.
+Specify your formula, data, family and priors just as you would for a brms model, and choose the PDMP dynamics and event-time strategy.
 Install brms and complete the [R setup](getting-started.md) before running it.
 
-The [shared regression example](../examples/regression.md) shows the same model with brms in R and Turing.jl in Julia.
+The [Gaussian regression example](../examples/regression.md) shows a complete brms model fitted using the Adaptive Boomerang.
+During warmup, the sampler learns the parameters of its Gaussian reference distribution, and `T` specifies the length of the subsequent main run.
 
-The warmup lets `adaptive_boomerang()` learn a reference distribution. `T` is
-the length of the subsequent main run. `brm_pdmp()` discretizes the retained
-trajectories to populate the `brmsfit`; the time step can be set with
-`discretize_dt`.
+## Reading a brms fit
 
-The R result supports brms functions such as `fixef()`, `plot()`, and
-`conditional_effects()`. PDMP sampling has different diagnostics from NUTS:
-with one chain, `Rhat` is unavailable, and NUTS divergence and acceptance
-diagnostics do not describe this sampler. Use multiple chains and review the
-posterior summaries and plots. For Julia models, see the separate [Turing.jl guide](../julia/turing.md).
+The returned `brmsfit` contains draws obtained at regularly spaced times along the retained PDMP trajectory.
+You can control the spacing with `discretize_dt`.
+Familiar functions such as `fixef()`, `plot()`, and `conditional_effects()` can then be used on the fit.
 
-See [Choosing a sampler](../choosing-a-sampler.md) for the dynamics and
-[Reading R results](results.md) for results returned by the lower-level R
-functions.
+For a substantive analysis, run multiple chains and examine the posterior summaries, effective sample sizes, and the agreement of the chains.
+For PDMP-specific information, the `pdmp_stats` attribute of the fit contains statistics about the sampler, including the number of gradient evaluations and direction changes.
+
+For choosing the sampler options, see [Choosing a sampler](../choosing-a-sampler.md).
+For large regression data sets, the [subsampling tutorial](../subsampling.md) illustrates how `brms_subsampling()` can be supplied to `brm_pdmp()`.
+See [Reading R results](results.md) if you are working with the lower-level `pdmp_result` objects returned by `pdmp_sample()`.
 
 ```@raw html
 <p>The <a href="../r-api/reference/brm_pdmp.html" target="_self">R function reference</a>
 lists all brms backend options.</p>
 ```
 
-The same help is available in R with
-`?PDMPSamplersR::brm_pdmp`.
+The same help is available in R with `?PDMPSamplersR::brm_pdmp`.
