@@ -1,8 +1,12 @@
 # Reading R results
 
-`pdmp_sample()` and `pdmp_sample_from_stanmodel()` return a `pdmp_result`. It
+`pdmp_sample()` returns a `pdmp_result` for both R gradient functions and Stan models. It
 contains a continuous-time path for each chain. The summary functions
 integrate over that path, rather than first choosing regularly spaced draws:
+
+:::tabs key:language
+
+== R
 
 ```r
 mean(result)
@@ -11,6 +15,18 @@ cov(result)
 quantile(result, probs = c(0.025, 0.5, 0.975))
 ess(result)
 ```
+
+== Julia
+
+```julia
+mean(chains)
+var(chains)
+cov(chains)
+hcat([quantile(chains, p) for p in (0.025, 0.5, 0.975)]...)
+ess(chains)
+```
+
+:::
 
 With several chains, these estimators pool their trajectories by run length by
 default. Pass `chain = 1` (or another chain number) to inspect a single chain.
@@ -24,10 +40,23 @@ for its interpretation.
 row per draw. A path belongs to one chain, so specify `chain` when the result
 has multiple chains:
 
+:::tabs key:language
+
+== R
+
 ```r
 draws <- discretize(result, dt = 1, chain = 1)
 head(draws)
 ```
+
+== Julia
+
+```julia
+draws = Matrix(PDMPDiscretize(chains, 1.0; chain=1))
+draws[1:min(6, size(draws, 1)), :]
+```
+
+:::
 
 If `dt` is omitted, the package selects a spacing based on the
 continuous-time effective sample size. Discretized draws are useful for plots

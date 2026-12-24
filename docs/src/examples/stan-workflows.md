@@ -16,7 +16,7 @@ The model is a bivariate normal with known mean and covariance. `mean` and
 `cov` integrate along the path. Changing the event-time strategy leaves the
 target unchanged.
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -28,18 +28,16 @@ mu <- c(1, -1)
 Sigma <- matrix(c(1, 0.5, 0.5, 2), 2, 2)
 data <- list(N = 2L, mu = mu, sigma = Sigma)
 
-grid <- pdmp_sample_from_stanmodel(
-  model_file, data, flow = "ZigZag", algorithm = "GridThinningStrategy",
-  T = 10000, seed = 42, show_progress = FALSE
-)
+model <- pdmp_model(model_file, data)
+flow <- zigzag()
+grid <- pdmp_sample(model, flow, grid_thinning_strategy(),
+                    T = 10000, seed = 42, show_progress = FALSE)
 mean(grid)
 cov(grid)
 
 # An alternative clock with a user-supplied curvature bound.
-bounded <- pdmp_sample_from_stanmodel(
-  model_file, data, flow = "ZigZag", algorithm = "ThinningStrategy",
-  c0 = 5, T = 10000, seed = 43, show_progress = FALSE
-)
+bounded <- pdmp_sample(model, flow, thinning_strategy(5),
+                       T = 10000, seed = 43, show_progress = FALSE)
 mean(bounded)
 ```
 
@@ -55,11 +53,10 @@ model { x ~ multi_normal(mu, sigma); }
 """
 dir = mktempdir()
 model_file = joinpath(dir, "mvnormal.stan")
-data_file = joinpath(dir, "mvnormal.json")
 write(model_file, stan_code)
-write(data_file, """{"N":2,"mu":[1,-1],"sigma":[[1,0.5],[0.5,2]]}""")
+data = (N=2, mu=[1.0, -1.0], sigma=[1.0 0.5; 0.5 2.0])
 
-model = PDMPModel(StanModel(model_file, data_file))
+model = PDMPModel(model_file, data)
 d = model.d
 grid = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(),
                    0.0, 10_000.0; seed=42, progress=false)
@@ -91,7 +88,7 @@ all-active normal density; the sticky sampler supplies the spikes.
 to your working directory. The R package already includes this model.</p>
 ```
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -104,13 +101,11 @@ slab_sd <- c(1, 1, 1)
 data <- list(N = 3L, mu = mu, sigma = diag(slab_sd^2))
 p <- c(0.7, 0.3, 0.5)
 
-fit <- pdmp_sample_from_stanmodel(
-  model_file, data, flow = "ZigZag", algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, 3),
-  model_prior = bernoulli(p),
-  parameter_prior = dnorm(0, mean = mu, sd = slab_sd),
-  T = 20000, seed = 42, show_progress = FALSE
-)
+model <- pdmp_model(model_file, data)
+kappa <- p / (1 - p) * dnorm(0, mean = mu, sd = slab_sd)
+alg <- sticky(grid_thinning_strategy(), kappa)
+fit <- pdmp_sample(model, zigzag(), alg,
+                   T = 20000, seed = 42, show_progress = FALSE)
 inclusion_probs(fit)
 mean(fit)
 ```
@@ -118,12 +113,11 @@ mean(fit)
 == Julia
 
 ```julia
-using PDMPSamplers, BridgeStan, Distributions, Statistics
+using PDMPSamplers, BridgeStan, Distributions, LinearAlgebra, Statistics
 μ = [0.7, 0.0, -0.4]
 model_file = "mvnormal.stan"
-data_file = joinpath(mktempdir(), "independent.json")
-write(data_file, """{"N":3,"mu":[0.7,0,-0.4],"sigma":[[1,0,0],[0,1,0],[0,0,1]]}""")
-model = PDMPModel(StanModel(model_file, data_file))
+data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
+model = PDMPModel(model_file, data)
 p = [0.7, 0.3, 0.5]
 κ = p ./ (1 .- p) .* [pdf(Normal(μ[i], 1), 0) for i in 1:3]
 fit = pdmp_sample(3, ZigZag(3), model,
@@ -143,7 +137,7 @@ therefore changes release rates with the current model size. This is the
 independent-slab beta-binomial case from the R vignette; the correlated-slab
 version follows below.
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -153,13 +147,12 @@ model_file <- system.file("stan", "models", "mvnormal.stan",
                           package = "PDMPSamplersR")
 mu <- c(0.7, 0, -0.4)
 data <- list(N = 3L, mu = mu, sigma = diag(3))
-fit <- pdmp_sample_from_stanmodel(
-  model_file, data, flow = "ZigZag", algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = rep(TRUE, 3),
-  model_prior = betabernoulli(1, 1),
-  parameter_prior = dnorm(0, mu, 1),
-  T = 20000, seed = 43, show_progress = FALSE
-)
+model <- pdmp_model(model_file, data)
+alg <- sticky(grid_thinning_strategy(),
+              model_prior = betabernoulli(1, 1),
+              slab_density_at_zero = dnorm(0, mu, 1))
+fit <- pdmp_sample(model, zigzag(), alg,
+                   T = 20000, seed = 43, show_progress = FALSE)
 inclusion_probs(fit)
 draws <- discretize(fit, dt = 1)
 table(rowSums(draws != 0)) / nrow(draws)
@@ -168,12 +161,11 @@ table(rowSums(draws != 0)) / nrow(draws)
 == Julia
 
 ```julia
-using PDMPSamplers, BridgeStan, Distributions
+using PDMPSamplers, BridgeStan, Distributions, LinearAlgebra
 μ = [0.7, 0.0, -0.4]
 model_file = "mvnormal.stan"
-data_file = joinpath(mktempdir(), "independent.json")
-write(data_file, """{"N":3,"mu":[0.7,0,-0.4],"sigma":[[1,0,0],[0,1,0],[0,0,1]]}""")
-model = PDMPModel(StanModel(model_file, data_file))
+data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
+model = PDMPModel(model_file, data)
 mpdfs = [pdf(Normal(μ[i], 1), 0) for i in 1:3]
 κ = BetaBernoulliKappa(1.0, 1.0, mpdfs, trues(3))
 fit = pdmp_sample(3, ZigZag(3), model,
@@ -200,7 +192,7 @@ it.
 The same construction accepts a beta-binomial model prior, which makes the
 inclusion indicators dependent.
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -213,12 +205,11 @@ Sigma <- matrix(c(1, 0.35, 0.35, 1.4), 2, 2)
 data <- list(N = 2L, mu = mu, sigma = Sigma)
 slab <- dense_gaussian_slab(mu, Sigma, coef = c("x.1", "x.2"))
 
-fit <- pdmp_sample_from_stanmodel(
-  model_file, data, flow = "ZigZag", algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = c(TRUE, TRUE),
-  model_prior = betabernoulli(1, 2), slab_prior = slab,
-  T = 20000, seed = 42, show_progress = FALSE
-)
+model <- pdmp_model(model_file, data)
+alg <- aggregate_sticky(grid_thinning_strategy(), betabernoulli(1, 2),
+                        slab, can_stick = c(TRUE, TRUE))
+fit <- pdmp_sample(model, zigzag(), alg,
+                   T = 20000, seed = 42, show_progress = FALSE)
 inclusion_probs(fit)
 draws <- discretize(fit, dt = 1)
 table(rowSums(draws != 0)) / nrow(draws)  # posterior model-size probabilities
@@ -265,7 +256,7 @@ and <a href="../stan/logistic_regression_data.json" download>the data</a> to you
 working directory.</p>
 ```
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -274,13 +265,11 @@ library(PDMPSamplersR)
 model_file <- "logistic_regression.stan"
 data_file <- "logistic_regression_data.json"
 
-fit <- pdmp_sample_from_stanmodel(
-  model_file, data_file, flow = "ZigZag", algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = c(FALSE, rep(TRUE, 4)),
-  model_prior = bernoulli(0.5),
-  parameter_prior = rep(dnorm(0, 0, 10), 5),
-  T = 20000, seed = 42, show_progress = FALSE
-)
+model <- pdmp_model(model_file, data_file)
+kappa <- c(Inf, rep(dnorm(0, 0, 10), 4))
+alg <- sticky(grid_thinning_strategy(), kappa)
+fit <- pdmp_sample(model, zigzag(), alg,
+                   T = 20000, seed = 42, show_progress = FALSE)
 cbind(mean = mean(fit), inclusion = inclusion_probs(fit))
 ```
 
@@ -290,7 +279,7 @@ cbind(mean = mean(fit), inclusion = inclusion_probs(fit))
 using PDMPSamplers, BridgeStan, Distributions, Statistics
 model_file = "logistic_regression.stan"
 data_file = "logistic_regression_data.json"
-model = PDMPModel(StanModel(model_file, data_file))
+model = PDMPModel(model_file, data_file)
 @assert model.d == 5
 κ = [Inf; fill(pdf(Normal(0, 10), 0), 4)]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false; trues(4)]))
@@ -315,7 +304,7 @@ and <a href="../stan/ttest_data.json" download>the data</a> to your
 working directory.</p>
 ```
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -324,13 +313,11 @@ library(PDMPSamplersR)
 model_file <- "ttest.stan"
 data_file <- "ttest_data.json"
 
-fit <- pdmp_sample_from_stanmodel(
-  model_file, data_file, flow = "ZigZag", algorithm = "GridThinningStrategy",
-  sticky = TRUE, can_stick = c(FALSE, TRUE, FALSE),
-  model_prior = bernoulli(0.5),
-  parameter_prior = rep(dcauchy(0, 0, 1), 3),
-  T = 100000, seed = 42, show_progress = FALSE
-)
+model <- pdmp_model(model_file, data_file)
+kappa <- c(Inf, dcauchy(0, 0, 1), Inf)
+alg <- sticky(grid_thinning_strategy(), kappa)
+fit <- pdmp_sample(model, zigzag(), alg,
+                   T = 100000, seed = 42, show_progress = FALSE)
 p_delta <- inclusion_probs(fit)[2]
 bayes_factor <- p_delta / (1 - p_delta)
 bayes_factor
@@ -342,7 +329,7 @@ bayes_factor
 using PDMPSamplers, BridgeStan, Distributions
 model_file = "ttest.stan"
 data_file = "ttest_data.json"
-model = PDMPModel(StanModel(model_file, data_file))
+model = PDMPModel(model_file, data_file)
 @assert model.d == 3  # mu, delta, log(sigma) on the unconstrained scale
 κ = [Inf, pdf(Cauchy(0, 1), 0), Inf]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false, true, false]))
@@ -373,7 +360,7 @@ R materializes event data by default, so `saveRDS(fit, "fit.rds")` and
 reference; assign `fit <- materialize(fit)` before saving that result. Julia
 can serialize a `PDMPChains` object in a compatible Julia environment:
 
-:::tabs
+:::tabs key:language
 
 == R
 

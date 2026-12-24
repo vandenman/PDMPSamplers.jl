@@ -17,3 +17,4 @@ fi
     Pkg.instantiate()
     Pkg.precompile()
 '
+docs_ensure_npm

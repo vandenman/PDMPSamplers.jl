@@ -14,6 +14,17 @@ source(file.path(docs, "renv", "activate.R"))
 if (!requireNamespace("pkgdown", quietly = TRUE)) {
   stop("Run docs/instantiate.sh to restore the R documentation environment")
 }
+
+# pkgdown still passes the older math flags directly to rmarkdown. Translate
+# them for Pandoc 3.11+ until pkgdown handles the new option itself.
+if (rmarkdown::pandoc_available("3.11")) {
+  invisible(suppressMessages(trace(
+    "pandoc_convert", where = asNamespace("rmarkdown"), print = FALSE,
+    tracer = quote({
+      options <- sub("^--(mathml|mathjax|katex)$", "--math-method=\\1", options)
+    })
+  )))
+}
 r_repo <- normalizePath(args[[1L]], mustWork = TRUE)
 output <- file.path(docs, "src", "public", "r-api")
 

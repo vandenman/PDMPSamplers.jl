@@ -18,7 +18,7 @@ sticky selection with full gradients.
 
 The same fixed 12 × 3 matrix is used in both languages:
 
-:::tabs
+:::tabs key:language
 
 == R
 
@@ -45,7 +45,13 @@ K = 3
 
 :::
 
-## R: the custom Stan path
+## Sampling workflows
+
+::::tabs key:language
+
+== R
+
+### The custom Stan path
 
 The bundled `omrf.stan` declares `pdmp_get_subsample_size()` and
 `pdmp_get_subsample_index()`. `compile_pdmp_stan_model()` installs the package
@@ -156,20 +162,19 @@ means relative to Monte Carlo error. Here is the corresponding fit code:
 slab <- dense_gaussian_slab(
   rep(0, 3), diag(rep(0.5^2, 3)), coef = "interactions_0"
 )
-common <- list(
-  path_to_stanmodel = compiled, standata = stan_data,
-  flow = "ZigZag", algorithm = "GridThinningStrategy",
-  T = 300, grid_n = 15L, grid_t_max = 0.5,
-  sticky = TRUE, can_stick = "interactions_0",
-  model_prior = betabernoulli(1, 4), slab_prior = slab,
-  show_progress = FALSE, materialize = FALSE
-)
+model <- pdmp_model(compiled, stan_data)
+subsampled_model <- pdmp_model(compiled, stan_data, subsampling = subsampling)
+flow <- zigzag()
+alg <- aggregate_sticky(grid_thinning_strategy(N = 15L, t_max = 0.5),
+                        betabernoulli(1, 4), slab, can_stick = "interactions_0")
+
+sample_fit <- function(model, seed) {
+  pdmp_sample(model, flow, alg, T = 300, seed = seed,
+              show_progress = FALSE, materialize = FALSE)
+}
 seeds <- 901:903
-full <- lapply(seeds, function(seed)
-  do.call(pdmp_sample_from_stanmodel, c(common, list(seed = seed))))
-subsampled <- lapply(seeds, function(seed)
-  do.call(pdmp_sample_from_stanmodel,
-          c(common, list(subsampling = subsampling, seed = seed))))
+full <- lapply(seeds, function(seed) sample_fit(model, seed))
+subsampled <- lapply(seeds, function(seed) sample_fit(subsampled_model, seed))
 
 full_means <- do.call(cbind, lapply(full, mean))
 subsampled_means <- do.call(cbind, lapply(subsampled, mean))
@@ -221,7 +226,9 @@ exactly one selected person here.
 
 :::
 
-## Julia: a native person oracle
+== Julia
+
+### A native person oracle
 
 Here the person pseudolikelihood is written in Julia. The six thresholds
 occupy `q[1:6]`; the three edge interactions occupy `q[7:9]` in edge order
@@ -327,6 +334,8 @@ sticky_fit = pdmp_sample(9, flow, sticky_model, alg, 0.0, 300.0;
                          seed=901, progress=false)
 inclusion_probs(sticky_fit)[beta]
 ```
+
+::::
 
 The R example additionally combines subsampling with dependent slab selection
 through its custom Stan bridge. There is currently no corresponding public

@@ -58,6 +58,31 @@ else
             model = PDMPModel(stan_file, data_file)
             @test model.hvp === nothing
 
+            @testset "Structured Stan data" begin
+                file = joinpath(model_dir, "structured_data.stan")
+                write(file, """
+                data {
+                    matrix[2, 3] X;
+                    array[2, 3, 4] real A;
+                    array[1] int flags;
+                }
+                parameters { real x; }
+                model { x ~ normal(X[2, 1] + A[1, 2, 3] + flags[1], 1); }
+                """)
+                X = [1.0 2.0 3.0; 4.0 5.0 6.0]
+                A = reshape(collect(1.0:24.0), 2, 3, 4)
+                data = (X=X, A=A, flags=[true])
+                expected = 0.5 - (X[2, 1] + A[1, 2, 3] + 1)
+                for input in (data, Dict("X" => X, "A" => A, "flags" => [true]))
+                    structured = PDMPModel(file, input; hvp=true, warn=false)
+                    @test structured.d == 1
+                    out = zeros(1)
+                    PDMPSamplers.compute_gradient!(structured.grad, [0.5], out)
+                    @test out[1] ≈ expected
+                    @test structured.hvp([0.5], [2.0]) ≈ [2.0]
+                end
+            end
+
             alg = GridThinningStrategy()
 
             flow = ZigZag(d)

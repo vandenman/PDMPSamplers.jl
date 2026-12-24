@@ -4,27 +4,9 @@
 `brmsfit`, so familiar brms summaries and plots work on its discretized draws.
 Install brms and complete the [R setup](getting-started.md) before running it.
 
-```r
-library(PDMPSamplersR)
-library(brms)
+The [shared regression example](../examples/regression.md) shows the same model with brms in R and Turing.jl in Julia.
 
-x <- seq(-2, 2, length.out = 100)
-data <- data.frame(x = x, y = 1 + 0.8 * x + 0.5 * sin(seq_along(x)))
-priors <- prior(normal(0, 5), class = "Intercept") +
-  prior(normal(0, 5), class = "b") +
-  prior(normal(0, 5), class = "sigma")
-
-fit <- brm_pdmp(
-  y ~ x, data = data, family = gaussian(),
-  prior = priors,
-  flow = "AdaptiveBoomerang", algorithm = "GridThinningStrategy",
-  T = 10000, t_warmup = 2000, n_chains = 2,
-  seed = 42, show_progress = FALSE
-)
-summary(fit)
-```
-
-The warmup lets `AdaptiveBoomerang` learn a reference distribution. `T` is
+The warmup lets `adaptive_boomerang()` learn a reference distribution. `T` is
 the length of the subsequent main run. `brm_pdmp()` discretizes the retained
 trajectories to populate the `brmsfit`; the time step can be set with
 `discretize_dt`.

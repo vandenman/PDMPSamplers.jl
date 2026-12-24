@@ -8,7 +8,8 @@ Stan model sampled from R and Julia.
 
 Dependent slab support is intended for sticky variable-selection samplers where the active coefficients have a joint Gaussian slab prior.
 Users should normally construct a model prior, a Gaussian slab prior, and an `AggregateSticky` strategy with a `GridThinningStrategy` inner clock.
-Choose the clock with `default_aggregate_unstick_clock(slab, model_prior, flow)`;
+In R, `aggregate_sticky(grid_thinning_strategy(), model_prior, slab)` constructs the corresponding strategy.
+In Julia, choose the clock with `default_aggregate_unstick_clock(slab, model_prior, flow)`;
 the flow-aware form selects the clock that matches the dynamics (see the table
 of clocks below).
 
@@ -66,6 +67,10 @@ coefficient. The posterior negative gradient passed to `DependentSlabTarget`
 contains the likelihood, nuisance prior, and the coherent slab with **all beta
 coefficients active**.
 
+:::tabs key:language
+
+== Julia
+
 ```@example dependent-slabs
 using PDMPSamplers, LinearAlgebra
 d = 3
@@ -102,14 +107,68 @@ chains = pdmp_sample(initial, flow, model, alg, 0.0, 100.0; seed=42, progress=fa
 inclusion_probs(chains)[beta]
 ```
 
+== R
+
+```r
+library(PDMPSamplersR)
+d <- 3L
+beta <- c(1L, 2L)
+X <- rbind(c(1, 0.2, 0.5), c(-0.3, 1.1, 0.4), c(0.7, -0.6, 1))
+y <- c(0.4, -0.2, 0.8)
+
+slab_cov <- matrix(c(1, 0.35, 0.35, 1.4), 2, 2)
+slab_precision <- solve(slab_cov)
+slab <- dense_gaussian_slab(c(0, 0), slab_cov, coef = beta)
+
+# Negative gradient of the full, all-active posterior.
+posterior_neggrad <- function(x) {
+  out <- drop(crossprod(X, X %*% x - y))
+  out[3] <- out[3] + x[3]
+  out[beta] <- out[beta] + drop(slab_precision %*% x[beta])
+  out
+}
+H <- crossprod(X)
+H[3, 3] <- H[3, 3] + 1
+H[beta, beta] <- H[beta, beta] + slab_precision
+
+model <- pdmp_model(d, posterior_neggrad, function(x) H)
+flow <- zigzag(d)
+model_prior <- bernoulli(c(0.3, 0.3))
+
+# This is a full-state mask. Coordinate 3 is nuisance and cannot freeze.
+can_stick <- c(TRUE, TRUE, FALSE)
+alg <- aggregate_sticky(grid_thinning_strategy(), model_prior, slab, can_stick)
+
+result <- pdmp_sample(model, flow, alg,
+                      x0 = c(0.1, -0.1, 0), theta0 = c(1, -1, 1),
+                      T = 100, seed = 42, show_progress = FALSE)
+inclusion_probs(result)[beta]
+```
+
+:::
+
 To see which coefficients are active over time, discretize the path. A frozen
 coefficient is exactly zero:
+
+:::tabs key:language
+
+== Julia
 
 ```@example dependent-slabs
 draws = Matrix(PDMPDiscretize(chains, 1.0))
 active = draws[:, beta] .!= 0     # active[n, j]: beta coefficient j is in the model at draw n
 active[1:5, :]
 ```
+
+== R
+
+```r
+draws <- discretize(result, dt = 1)
+active <- draws[, beta, drop = FALSE] != 0
+active[1:5, ]
+```
+
+:::
 
 Do not pass a gradient that simply omits the slab, and do not use an ordinary
 posterior gradient directly after coefficients freeze. On an active face, a

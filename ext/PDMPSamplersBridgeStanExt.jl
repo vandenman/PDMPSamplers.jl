@@ -2,6 +2,7 @@ module PDMPSamplersBridgeStanExt
 
 using PDMPSamplers
 using BridgeStan
+import JSON
 using Base.Libc.Libdl: dlsym, dlpath
 import PDMPSamplers: PDMPModel, FullGradient, _SupportBoundaryProbeError, _last_gradient_potential, _potential_available, _potential
 
@@ -268,7 +269,7 @@ end
 """
     PDMPModel(model_path::String, data_path::String=""; kwargs...)
 
-Construct a `PDMPModel` by loading a Stan model from file paths.
+Construct a `PDMPModel` by loading a Stan model from a source or shared-library path.
 
 This is a convenience constructor that first creates a BridgeStan.StanModel
 and then constructs the PDMPModel from it. HVP is disabled by default since
@@ -276,7 +277,7 @@ finite-difference curvature is faster for BridgeStan models.
 
 # Arguments
 - `model_path::String`: Path to the compiled Stan model (.so file)
-- `data_path::String=""`: Optional path to the data file (.json)
+- `data_path::String=""`: Optional path to a JSON data file, or a JSON string
 - `kwargs...`: Additional keyword arguments passed to `BridgeStan.StanModel`
 
 # Example
@@ -289,6 +290,35 @@ pdmp_model = PDMPModel("model.stan", "data.json")
 function PDMPModel(model_path::String, data_path::String=""; hvp::Bool=false, kwargs...)
     sm = BridgeStan.StanModel(model_path, data_path; kwargs...)
     return PDMPModel(sm; hvp=hvp)
+end
+
+# Stan's JSON arrays are nested by the first dimension (rows for matrices).
+# JSON.jl normally nests Julia arrays by the last dimension.
+_stan_json_data(x) = x
+_stan_json_data(x::Bool) = Int(x)
+_stan_json_data(x::NamedTuple) = map(_stan_json_data, x)
+_stan_json_data(x::AbstractDict) = Dict(k => _stan_json_data(v) for (k, v) in x)
+_stan_json_data(x::Tuple) = map(_stan_json_data, x)
+_stan_json_data(x::AbstractVector) = map(_stan_json_data, x)
+_stan_json_data(x::AbstractArray{T,0}) where {T} = _stan_json_data(x[])
+function _stan_json_data(x::AbstractArray)
+    return [_stan_json_data(selectdim(x, 1, i)) for i in axes(x, 1)]
+end
+
+"""
+    PDMPModel(model_path::String, data::Union{NamedTuple,AbstractDict}; hvp=false, kwargs...)
+
+Construct a Stan-backed model from Julia data. The field names or dictionary keys
+are the Stan data variable names. Vectors, matrices, and higher-dimensional arrays
+are encoded as JSON arrays in Stan's dimension order. BridgeStan receives the JSON
+string directly. Additional keywords are forwarded to `BridgeStan.StanModel`.
+
+```julia
+model = PDMPModel("regression.stan", (N=length(y), y=y))
+```
+"""
+function PDMPModel(model_path::String, data::Union{NamedTuple,AbstractDict}; hvp::Bool=false, kwargs...)
+    return PDMPModel(model_path, JSON.json(_stan_json_data(data)); hvp, kwargs...)
 end
 
 # TODO: move these to the R package only

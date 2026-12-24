@@ -18,3 +18,5 @@ fi
     '
 )
 "$julia" --project="$docs_dir" -e 'using Pkg; Pkg.update()'
+docs_npm update --package-lock-only --no-fund
+docs_ensure_npm

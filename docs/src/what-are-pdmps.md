@@ -1,36 +1,56 @@
 # What are PDMPs?
 
-Most MCMC samplers produce a sequence of draws: propose a new point, then
-accept or reject it. A piecewise deterministic Markov process (PDMP) works
-differently. It is a particle that moves continuously through parameter space
-and changes direction at random times. Its path, run long enough, is
-distributed according to the posterior.
+Most MCMC samplers produce a sequence of draws: propose a new point, then accept or reject it.
+A piecewise deterministic Markov process (PDMP) works differently.
+It is a particle that moves continuously through parameter space and changes direction at random times. Its path, run long enough, is distributed according to the posterior.
 
-This page explains the idea with pictures and a small example. You don't need
-it to use the package, but it explains the options you'll meet later.
+This page explains the key ideas with figures and a small example.
+It's not required to use the package, but can help to understand the options encountered on other pages.
 
 ## A particle with a velocity
 
-The state of a PDMP is a position ``x`` and a velocity ``v``. Between events,
-the particle follows a fixed path: a straight line for the Zig-Zag and Bouncy
-Particle samplers, an ellipse for the Boomerang. Write the posterior as
-``\pi(x) \propto \exp(-U(x))``, so ``U`` is the negative log posterior. Events
-happen at rate
+A PDMP augments the parameters, ``x``, with a velocity vector ``v``.
+The parameters move continuously through time according to deterministic dynamics.
+These deterministic dynamics are interrupted by random events whose rates and effects depend on the current state, making the augmented process ``(x, v)`` Markov.
+This explains the name, piecewise deterministic Markov processes.
+The deterministic paths are straight lines for the Zig-Zag and Bouncy Particle samplers, and ellipses for the Boomerang sampler.
 
+As is common in the PDMP literature, the posterior is written as
+``\pi(x) \propto \exp(-U(x))``, so ``U`` is the _negative_ log posterior.
+
+Events happen according to a rate function.
+For example, the Bouncy Particle Sampler [BouchardCote2018](@cite) has the reflection rate function
 ```math
-\lambda(x, v) = \max\{0,\ \langle v, \nabla U(x) \rangle\}.
+\lambda(x, v) = \max\{0,\ \langle v, \nabla U(x) \rangle\},
 ```
+and these events interrupt the deterministic flow.
+Specifically, the waiting time ``\tau`` until the next reflection can be obtained as
+```math
+\begin{aligned}
+E &\sim \operatorname{Exponential}(1), \\
+\tau &= \inf\left\{t \geq 0 \;:\; \int_0^t \lambda(x_s, v_s)\,\mathrm{d}s \geq E\right\},
+\end{aligned}
+```
+where ``(x_s, v_s)`` follows the deterministic dynamics from the current state.
+If another event, such as a velocity refreshment, occurs first, the reflection time is rescheduled from the new state.
+In practice, we use more clever techniques than simulating an exponential random variable and solving the integral numerically. These techniques simulate the same waiting-time distribution when the event rates are evaluated and bounded correctly.
+What exactly happens at each event depends on the dynamics and sampler.
+For example, for the Zig-Zag, the velocity is -1 or 1 for each element, and the value at one index is flipped.
+For the Boomerang sampler, the entire velocity vector changes.
+These are called reflection events.
+For sticky samplers, there are additional types of events that free parameters stuck at 0 and constrain parameters to 0.
 
-The rate is zero while the particle moves toward higher posterior density, and
-grows as it climbs away from it. At an event the velocity changes: the
-Zig-Zag flips the sign of one component, and the Bouncy Particle sampler
-reflects the velocity off the gradient, like a ball bouncing off a wall. That
-is all it takes for the path to have the posterior as its stationary
-distribution.
+Note that while the Bouncy Particle sampler moves towards higher posterior density, the directional derivative of the negative log posterior along its velocity is negative.[^directional-derivative]
+Thus, the reflection rate is zero and reflections cannot occur while the particle moves towards more likely posterior regions.
+As the particle moves towards lower posterior density, the reflection rate is positive and is larger wherever the posterior log density decreases more rapidly along the trajectory.
 
-The target is a bivariate normal with correlation 0.7. Each sampler runs for
-15 time units from the same starting point, and `PDMPDiscretize` reads off the
-position every 0.01 time units so the path can be drawn:
+Let's visualize the PDMPs.
+Suppose the target posterior is a bivariate normal distribution with correlation 0.7, zero mean, and unit variances.
+Each sampler runs for 15 time units from the same starting point and then we plot the trajectory.
+
+:::tabs key:language
+
+== Julia
 
 ```@example pdmp
 using PDMPSamplers, Distributions, LinearAlgebra, ADTypes
@@ -49,9 +69,45 @@ end
 
 paths = [sample_path(ZigZag(2), model, alg, x0, 15.0),
          sample_path(BouncyParticle(2, 0.5), model, alg, x0, 15.0),
-         sample_path(Boomerang(2, 0.5), model, alg, x0, 15.0)]
+         sample_path(Boomerang(2), model, alg, x0, 15.0)]
 nothing # hide
 ```
+
+== R
+
+```r
+library(PDMPSamplersR)
+
+Sigma <- matrix(c(1, 0.7, 0.7, 1), 2, 2)
+precision <- solve(Sigma)
+neg_gradient <- function(x) drop(precision %*% x)
+model <- pdmp_model(2, neg_gradient, function(x) precision)
+alg <- grid_thinning_strategy()
+x0 <- c(-1.5, 1.5)
+
+sample_path <- function(flow, model, alg, x0, T, seed = 1) {
+  result <- pdmp_sample(model, flow, alg, x0 = x0, T = T,
+                        seed = seed, show_progress = FALSE)
+  discretize(result, dt = 0.01)
+}
+
+flows <- list(ZigZag = zigzag(2),
+              BouncyParticle = bouncy_particle(2, refresh_rate = 0.5),
+              Boomerang = boomerang(2))
+paths <- lapply(flows, function(flow) sample_path(flow, model, alg, x0, 15))
+
+# Plot the paths using base R.
+old_par <- par(mfrow = c(1, 3))
+for (name in names(paths)) {
+  path <- paths[[name]]
+  plot(path[, 1], path[, 2], type = "l", asp = 1,
+       xlab = "x1", ylab = "x2", main = name)
+  points(path[1, 1], path[1, 2], pch = 19)
+}
+par(old_par)
+```
+
+:::
 
 Plot each path as a line, for example with Plots.jl:
 `plot(paths[1][:, 1], paths[1][:, 2])`. This page draws them with a small
@@ -102,41 +158,57 @@ nothing # hide
 trajectory_svg(paths, ["Zig-Zag", "Bouncy Particle", "Boomerang"]; ellipse=Σ)
 ```
 
-The black dot is the start, and the grey ellipses contain 39% and 86% of the
-posterior mass.
+The black dot is the start, and the grey ellipses contain 39% and 86% of the posterior mass.
 
-The Zig-Zag only moves diagonally, at unit speed in every coordinate. The
-Bouncy Particle sampler moves in any direction, and every so often draws a
-fresh velocity (a *refreshment*) so it can't get stuck on a closed loop. The
-Boomerang moves on ellipses of a Gaussian reference distribution, here the
-standard normal; events correct for the difference between that reference and
-the posterior.
+Note that the Zig-Zag only moves diagonally, at unit speed in every coordinate.
+The Bouncy Particle sampler moves in any direction, and every so often draws a
+fresh velocity (a *refreshment*).
+The Boomerang moves on ellipses of a Gaussian reference distribution, here the standard normal.
+For the Boomerang, events correct for the difference between the reference distribution and the posterior.
 
-## The output is a path
+## The output is a continuous-time path
 
-A PDMP returns the whole path, stored as the positions and velocities at the
-events. A posterior expectation is a time average along the path,
+A PDMP is a continuous trajectory.
+For efficiency, only the positions and velocities at the events are stored, along with the times at which the events occurred.
+That is because the trajectory is piecewise deterministic.
+If no event occurred after 2 units of simulation time since the last event, the position and velocity after 2 units of simulation time are deterministic functions of the position and velocity at the last event.
+
+PDMPs are algorithms to learn the posterior distribution, and of course we are often interested in functions of posterior parameters, for example, the posterior mean.
+The way PDMPs approximate the posterior distribution and construct estimators is somewhat more involved than in discrete-time MCMC.
+Specifically, PDMPs are continuous paths, and expectations are obtained as integrals along each deterministic path.
+We have
 
 ```math
 \mathbb{E}_\pi[f(x)] \approx \frac{1}{T} \int_0^T f(x_t)\, \mathrm{d}t,
 ```
 
-and for means, variances and inclusion probabilities PDMPSamplers computes
-these integrals exactly, segment by segment. There is no step size, and so no
-discretization error. The only error is the usual Monte Carlo error, which
-shrinks as ``T`` grows.
+For means, (co)variances and inclusion probabilities PDMPSamplers computes these integrals exactly, segment by segment.
+
+:::tabs key:language
+
+== Julia
 
 ```@example pdmp
 chains = pdmp_sample(2, ZigZag(2), model, alg, 0.0, 10_000.0; progress=false)
 (mean = mean(chains), cov = cov(chains))
 ```
 
-For plots or code that expect draws, take the position at regular times with
-`PDMPDiscretize(chains, dt)`, as for the pictures above.
+== R
+
+```r
+result <- pdmp_sample(model, zigzag(2), alg, T = 10000,
+                      seed = 42, show_progress = FALSE)
+list(mean = mean(result), cov = cov(result))
+```
+
+:::
+
+For plots or code that expect regular MCMC draws, we can discretize a PDMP trace by sampling the positions at regular times with `PDMPDiscretize(chains, dt)`. This was done in the figures above to show the three dynamics.
+However, this also allows for more complicated estimators of the posterior, say something that involves a nonlinear function of multiple parameters.
 
 ## From MCMC to PDMPs
 
-If you know MCMC, most concepts carry over:
+Many concepts from MCMC carry over to PDMPs, as shown below.
 
 | MCMC | PDMP |
 | --- | --- |
@@ -144,39 +216,44 @@ If you know MCMC, most concepts carry over:
 | draws | the path; `PDMPDiscretize` gives draws at regular times |
 | proposal and accept/reject step | none; the particle only changes direction at events |
 | step size, number of leapfrog steps | none |
-| warmup / burn-in | warmup time (7th argument of `pdmp_sample`) |
+| warmup / burn-in | warmup time (7th argument of `pdmp_sample` in Julia, `t_warmup` in R) |
 | effective sample size | `ess(chains)`, computed from the path |
 
 ## Simulating the event times
 
-The hard part of a PDMP is simulating the next event time: the rate changes
-along the path, and depends on the gradient. PDMPSamplers uses *thinning*. It
-proposes times from a simpler process whose rate is an upper bound on
-``\lambda``, evaluates the gradient at the proposed time, and accepts with
-probability ``\lambda / \text{bound}``. `GridThinningStrategy` builds this
-bound automatically from gradient and curvature evaluations along the path,
-so you only provide the gradient (or let automatic differentiation do it).
+The hard part of a PDMP is simulating the next event time: the rate changes along the path, and depends on the gradient. PDMPSamplers uses *thinning*.
+It proposes times from a simpler process whose rate is an upper bound on ``\lambda``, evaluates the gradient at the proposed time, and accepts with probability ``\lambda / \text{bound}``. `GridThinningStrategy` builds this bound automatically from gradient and curvature evaluations along the path, so you only provide the gradient (or let automatic differentiation do it).
 
 ## Why PDMPs?
 
-- **Persistent motion.** The particle keeps its direction until an event, so it
-  crosses the posterior in long straight runs instead of a random walk.
+- **Persistent motion.** These PDMP samplers are nonreversible, and the particle follows a deterministic trajectory between events, which can help it explore the posterior efficiently. For the one-dimensional Zig-Zag, theoretical comparisons show that time-average estimators can have lower asymptotic variance than those from a Langevin diffusion for certain targets and functions [BierkensDuncan2017](@cite).
 - **Continuous-time output**, as described above.
+- **Efficient exploration of approximately Gaussian posteriors.** The Boomerang sampler follows the dynamics of a Gaussian reference distribution. Reflection events become less frequent when that distribution approximates the posterior well [Bierkens2020](@cite).
 - **Variable selection** (below).
-- **Subsampling** (below).
+- **Subsampling** (below). For suitably regular statistical models, the Zig-Zag sampler with control variates can achieve a computational cost per effective sample that grows sublinearly with the number of observations after an initial preprocessing step [Bierkens2019](@cite).
 
 ### Variable selection
 
-Because the particle moves continuously, it passes through zero exactly. A
-*sticky* PDMP can then hold a coefficient at zero for a random time: during
-that time the coefficient is excluded from the model. So the sampler moves
-between models of different sizes without proposals between models, and the
+Since the particle moves continuously, each coordinate of `x` passes through zero exactly.
+Strictly speaking though, `x[i]` spends zero time at zero exactly.
+A *sticky* PDMP can hold coefficients fixed at zero for a random time [Bierkens2023](@cite).
+During that time the coefficient is excluded from the model.
+In order to set a coefficient to zero, the sampler introduces two new events.
+There are release events or free events, in which coefficients stuck at zero start moving again.
+Likewise, there are freeze events or exclude events, where coefficients become stuck at zero.
+Each event (reflection, release, or freeze) is associated with a particular waiting time that is computed by the sampler.
+The event that occurs first is the one that actually occurs.
+
+So the sampler moves between models of different sizes without proposals between models, and the
 fraction of time a coefficient spends away from zero is its posterior
 inclusion probability.
 
-Below, a sticky Zig-Zag samples a two-dimensional spike-and-slab posterior.
-The flat stretches on the dashed axes are periods where one coefficient is
-excluded.
+To illustrate this, below a sticky Zig-Zag samples a two-dimensional spike-and-slab posterior.
+The flat stretches on the dashed axes are periods where one coefficient is excluded.
+
+:::tabs key:language
+
+== Julia
 
 ```@example pdmp
 μ = [1.0, 0.4]
@@ -188,31 +265,39 @@ sticky_path = sample_path(ZigZag(2), sticky_model, sticky_alg, [1.5, 1.5], 25.0;
 trajectory_svg([sticky_path], ["Sticky Zig-Zag"]; show_axes=true)
 ```
 
+== R
+
+```r
+slab_mean <- c(1, 0.4)
+sticky_gradient <- function(x) x - slab_mean
+sticky_model <- pdmp_model(2, sticky_gradient, function(x) diag(2))
+kappa <- dnorm(0, mean = slab_mean, sd = 1)
+sticky_alg <- sticky(grid_thinning_strategy(), kappa)
+sticky_path <- sample_path(zigzag(2), sticky_model, sticky_alg,
+                           c(1.5, 1.5), 25, seed = 3)
+plot(sticky_path[, 1], sticky_path[, 2], type = "l", asp = 1,
+     xlab = "x1", ylab = "x2", main = "Sticky Zig-Zag")
+abline(h = 0, v = 0, lty = 2, col = "grey")
+```
+
+:::
+
 The [Variable selection](variable-selection.md) tutorial covers this in
 detail.
 
 ### Subsampling
 
-The event rate depends on the gradient, which for ``N`` observations is a sum
-of ``N`` terms. A PDMP stays exact if it replaces the gradient at a proposed
-event by an unbiased estimate from a few observations, as long as the bound
-used for thinning covers every observation. Each event then costs a handful
-of observations instead of the whole data set, while the output still targets
-the exact posterior. Samplers such as Hamiltonian Monte Carlo cannot use
-subsampled gradients without biasing the result. See
-[Subsampling](subsampling.md).
+PDMPs have the appealing property that they can remain exact when the gradient is replaced by an unbiased estimator thereof.[^subsampling-exactness]
+For example, in many generalized linear models, the gradient for ``N`` observations is a sum of ``N`` terms.
+A PDMP with an appropriate subsampling event mechanism stays exact if we replace the gradient at a proposed event by an unbiased estimate from only a few observations, as long as the bound used for thinning covers every possible minibatch along the deterministic trajectory.
+Each event then costs a handful of observations instead of evaluating the whole data set, while the output still targets the exact posterior.
+Discrete-time MCMC samplers such as Hamiltonian Monte Carlo typically cannot use subsampled gradients without changing the target posterior. For more details, see [Subsampling](subsampling.md).
 
 ## Further reading
 
-- J. Bierkens, P. Fearnhead and G. Roberts (2019). The Zig-Zag process and
-  super-efficient sampling for Bayesian analysis of big data. *The Annals of
-  Statistics*, 47(3).
-- A. Bouchard-Côté, S. J. Vollmer and A. Doucet (2018). The Bouncy Particle
-  Sampler: a nonreversible rejection-free Markov chain Monte Carlo method.
-  *Journal of the American Statistical Association*, 113(522).
-- J. Bierkens, S. Grazzi, K. Kamatani and G. Roberts (2020). The Boomerang
-  sampler. *Proceedings of the 37th International Conference on Machine
-  Learning*.
-- J. Bierkens, S. Grazzi, F. van der Meulen and M. Schauer (2023). Sticky PDMP
-  samplers for sparse and local inference problems. *Statistics and
-  Computing*, 33.
+```@bibliography
+```
+
+[^directional-derivative]: By the chain rule, ``\frac{\mathrm{d}}{\mathrm{d}t}U(x_t) = \langle v_t, \nabla U(x_t)\rangle`` because ``\frac{\mathrm{d}x_t}{\mathrm{d}t}=v_t``. Since ``U`` is the negative log posterior, this derivative is negative when the posterior density increases along the trajectory. The Bouncy Particle reflection rate is its positive part. Refreshments can still occur independently. The Zig-Zag has a separate reflection rate for each coordinate, and the Boomerang uses the gradient of the negative log density relative to its Gaussian reference distribution.
+
+[^subsampling-exactness]: The minibatch gradient estimator must be unbiased under the sampling distribution of the minibatch, including the appropriate weights for unequal sampling probabilities. The event rate and velocity update must also be constructed together to preserve the posterior as the stationary distribution. In general, ``\mathbb{E}[\max\{0, Z\}] \neq \max\{0, \mathbb{E}[Z]\}``, so unbiasedness of the gradient alone does not imply unbiasedness of the event rate. In PDMPSamplers, the accepted stochastic gradient is reused for the corresponding reflection, and thinning requires a valid upper bound on the candidate rates throughout the deterministic segment. See [Bierkens2019,BouchardCote2018,Bierkens2020](@cite) for constructions of exact subsampling PDMPs.
