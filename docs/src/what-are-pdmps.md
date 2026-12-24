@@ -18,12 +18,13 @@ For example, for the Bouncy Particle sampler the deterministic dynamics are give
 ```math
 \frac{dx}{dt}=v,   \quad \frac{dv}{dt}=0.
 ```
-This has an exact solution, namely ``(x(t^\prime), v(t^\prime)) = (x(t) + v(t)\tau, v(t)))``
+Before the next event, the solution is ``(x(t+\tau), v(t+\tau)) = (x(t) + v(t)\tau, v(t))``.
 
 ```@raw html
 <!-- Generated from a centred bivariate normal with covariance [1 0.7; 0.7 1], BouncyParticle(2, 0.0), GridThinningStrategy(),
      x0=[-1.6, -0.5], theta0=[1.0, 0.6], seed=1, and stop=EventCountCriterion(5).
-     Only actual reflection events are marked; the last segment extends into the zero-rate region after event 5. -->
+     Only actual reflection events are marked; the last segment extends into the zero-rate region after event 5.
+     Refreshments are omitted here and discussed below. -->
 <figure style="max-width: 400px; margin: 1.2em auto;">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 362" style="display:block;width:100%;height:auto" role="img" aria-labelledby="bps-five-title bps-five-desc">
 <title id="bps-five-title">Bouncy Particle trajectory with five reflection events</title>
@@ -70,11 +71,10 @@ This has an exact solution, namely ``(x(t^\prime), v(t^\prime)) = (x(t) + v(t)\t
 ```
 
 Example of a Bouncy Particle trajectory targeting a bivariate normal distribution with five events where the process changes direction.
- <!-- and no refreshments. Too detailed for now-->
 The grey ellipses are contours of the posterior density, and the filled dot is the starting position.
 The numbered points are _reflection events_ where the process changes direction.
 
-The deterministic dynamics above would imply a partical would move in the same direction forever, if it weren't interrupted by events.
+The deterministic dynamics above would imply a particle would move in the same direction forever, if it weren't interrupted by events.
 These events occur according to a rate function.
 When an event occurs, typically the direction of the process changes instantly by adjusting the velocity.
 For this we need some more notation.
