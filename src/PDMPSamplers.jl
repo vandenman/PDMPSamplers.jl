@@ -41,6 +41,7 @@ include("utils.jl")
 include("statistic_counters.jl")
 include("PDMPState.jl")
 include("gradient_strategies.jl")
+include("logit_subsampling.jl")
 include("model.jl")
 include("dependent_slabs.jl")
 
@@ -173,6 +174,7 @@ export
     # Gradient strategies
     FullGradient,
     SubsampledControlVariate,
+    logistic_subsampling,
     SeparableResidualEnvelope,
     TrajectoryResidualEnvelope,
     DampedHCVResidualEnvelope,

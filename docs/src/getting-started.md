@@ -22,8 +22,8 @@ remotes::install_github("vandenman/PDMPSamplersR")
 install.packages("brms")
 ```
 
-PDMPSamplersR needs Julia; see [Getting started in R](r/getting-started.md)
-for setup and an R-focused walkthrough.
+PDMPSamplersR needs a Julia installation.
+After installing Julia and the R package, run `pdmpsamplers_setup()` once to prepare the Julia environment, as in the examples below.
 
 :::
 
@@ -55,7 +55,7 @@ model = PDMPModel(d, FullGradient(neg_gradient!))
 
 flow = ZigZag(d)
 alg = GridThinningStrategy()
-chains = pdmp_sample(d, flow, model, alg, 0.0, 10_000.0;
+chains = pdmp_sample(model, flow, alg; T=10_000.0,
                      seed=42, progress=false)
 
 # Most statistics work out of the box: mean, std, var, cov, cor.
@@ -89,8 +89,7 @@ model = PDMPModel(stan_file, stan_data)
 d = model.d
 flow = ZigZag(d)
 alg = GridThinningStrategy()
-chains = pdmp_sample(d, flow, model, alg,
-                     0.0, 10_000.0; seed=42, progress=false)
+chains = pdmp_sample(model, flow, alg; T=10_000.0, seed=42, progress=false)
 
 (mean = mean(chains), cov = cov(chains))
 ```
@@ -204,16 +203,16 @@ Their estimates should be close to these values but vary due to sampling error.
 
 ## The parts of a call
 
-The function `pdmp_sample(start, flow, model, alg, t0, T)` in Julia and `pdmp_sample(model, flow, alg, x0 = ..., t0 = ..., T = ...)` in R have four ingredients.
+The function `pdmp_sample(model, flow, alg; x0, t0, T)` in Julia and `pdmp_sample(model, flow, alg, x0 = ..., t0 = ..., T = ...)` in R have four ingredients.
 
 - **The model** gives the sampler the gradient of the log posterior.
   In Julia, `LogDensity` takes the log density and gets gradients by automatic differentiation.
   You can also pass a manually derived gradient by wrapping it as `FullGradient(f!)`.
   In that case, the function `f!` is called as `f!(out, x)` and should write the *negative* gradient of the log density, ``-\nabla \log \pi(x)``, into `out`.
   In R, `pdmp_model(d, neg_gradient)` takes a function `neg_gradient(x)` returning the negative gradient.
-- **The flow** is the dynamics: `ZigZag`, `BouncyParticle`, `Boomerang` and their variants in Julia, with corresponding constructors `zigzag()`, `bouncy_particle()` and `boomerang()` in R. See [Choosing a sampler](choosing-a-sampler.md).
+- **The flow** is the dynamics: `ZigZag`, `BouncyParticle`, `Boomerang` and their variants in Julia, with corresponding constructors `zigzag()`, `bouncy_particle()` and `boomerang()` in R. See [What are PDMPs?](what-are-pdmps.md) for an illustration of the dynamics.
 - **The algorithm** simulates the times at which the particle changes direction. `GridThinningStrategy()` in Julia and `grid_thinning_strategy()` in R work for most models.
-- **The initial values.** In Julia, pass either the dimension `d` to start at a random point, or a vector `x0`. In R, specify `x0` or let the sampler initialize it from the model dimension.
+- **The initial values.** In both languages, specify `x0` or let the sampler initialize it from the model dimension.
 
 `t0` is the starting time, and `T` is the length of the main run after warmup.
 With a warmup of `t_warmup`, the main run starts at `t0 + t_warmup` and ends at `t0 + t_warmup + T`.
@@ -221,7 +220,8 @@ A PDMP runs in continuous time, so `T` is not a number of iterations; see [How l
 
 ## Reading the result
 
-In Julia, `pdmp_sample` returns a `PDMPChains` object. For R and brms results, see [Reading R results](r/results.md).
+In Julia, `pdmp_sample` returns a `PDMPChains` object, and in R it returns a `pdmp_result`.
+The brms interface returns a `brmsfit` object that can be used with the usual brms summary methods.
 These summaries are available directly from the continuous path:
 
 :::tabs key:language
@@ -295,7 +295,9 @@ The Zig-Zag moves at speed 1 in every coordinate, so a posterior with standard d
 Run a short pilot, look at the effective sample size `ess(chains)`, and scale `T` up until the ESS is large enough.
 
 When the starting point is far from the posterior, run a warmup first.
-In Julia, the warmup time is the 7th argument. In R, set `t_warmup`. The warmup runs first and the main run of length `T` follows it: below, the warmup covers time 0 to 1 000 and the main run time 1 000 to 11 000.
+In both languages, set `t_warmup` to specify the length of warmup.
+The warmup runs first and the main run of length `T` follows it.
+In the example below, the warmup covers time 0 to 1,000 and the main run covers time 1,000 to 11,000.
 Only the main run is used in the summaries.
 Adaptive samplers such as `AdaptiveBoomerang` also tune themselves during the warmup time:
 
@@ -304,7 +306,7 @@ Adaptive samplers such as `AdaptiveBoomerang` also tune themselves during the wa
 == Julia
 
 ```@example getting-started
-chains = pdmp_sample(d, flow, model, alg, 0.0, 10_000.0, 1_000.0; progress=false)
+chains = pdmp_sample(model, flow, alg; T=10_000.0, t_warmup=1_000.0, progress=false)
 mean(chains)
 ```
 
@@ -324,11 +326,7 @@ mean(result)
 - [What are PDMPs?](what-are-pdmps.md): the idea behind the samplers, with pictures.
 - [Variable selection](variable-selection.md): spike-and-slab priors with sticky samplers.
 - [Subsampling](subsampling.md): large data sets with batches of observations.
-- [Choosing a sampler](choosing-a-sampler.md): which dynamics, strategy and gradients to use.
-- [Stan models](julia/stan.md) and [Turing.jl models](julia/turing.md):
-  sample models written in either framework.
-- [Using R](r.md): setup, Stan and brms models, and results.
-- [API reference](api.md): all exported types and functions.
+- [Julia API reference](api.md) and [R function reference](r/reference.md) for available types, functions, and arguments.
 
 [^brmsnormal]: In the brms model, `x1` and `x2` each select one coefficient.
     With flat coefficient priors, the known covariance supplied by [`fcor`](https://paulbuerkner.com/brms/reference/fcor.html), and `sigma = 1`, the coefficient posterior is exactly this bivariate normal.

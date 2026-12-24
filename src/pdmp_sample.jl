@@ -19,6 +19,38 @@ function pdmp_sample(x₀::AbstractVector, flow::ContinuousDynamics, args...; se
     return pdmp_sample(SkeletonPoint(x₀, θ₀), flow, args...; seed, kwargs...)
 end
 
+"""
+    pdmp_sample(model::PDMPModel, flow, alg; x0=nothing, theta0=nothing,
+                t0=0.0, T=10_000.0, t_warmup=0.0, seed=nothing, kwargs...)
+
+Sample `model` using `flow` and `alg`. The initial position `x0` defaults to
+a standard normal draw of dimension `model.d`, and the default initial
+velocity `theta0` is drawn according to `flow`. With several chains, all
+chains start from the same position and velocity and use separate RNGs.
+
+The remaining keywords, including `n_chains`, `stop`, `warmup_stop` and
+`adapter`, are forwarded to the sampling method accepting a `SkeletonPoint`.
+"""
+function pdmp_sample(
+    model::PDMPModel, flow::ContinuousDynamics, alg::PoissonTimeStrategy;
+    x0::Union{Nothing,AbstractVector{<:Real}}=nothing,
+    theta0::Union{Nothing,AbstractVector{<:Real}}=nothing,
+    t0::Real=0.0, T::Real=10_000.0, t_warmup::Real=0.0,
+    n_chains::Int=1, seed::SeedSpec=nothing, kwargs...,
+)
+    n_chains >= 1 || throw(ArgumentError("n_chains must be >= 1, got $n_chains"))
+    isnothing(x0) || length(x0) == model.d || throw(DimensionMismatch("x0 length must match model dimension"))
+    isnothing(theta0) || length(theta0) == model.d || throw(DimensionMismatch("theta0 length must match model dimension"))
+
+    if isnothing(theta0)
+        start = isnothing(x0) ? model.d : x0
+        return pdmp_sample(start, flow, model, alg, t0, T, t_warmup; n_chains, seed, kwargs...)
+    end
+
+    x = isnothing(x0) ? randn(make_initial_rng(seed, n_chains), model.d) : x0
+    return pdmp_sample(x, theta0, flow, model, alg, t0, T, t_warmup; n_chains, seed, kwargs...)
+end
+
 _make_rng(::Nothing) = Random.default_rng()
 _make_rng(seed::Integer) = Random.Xoshiro(seed)
 _make_rng(seed::Random.AbstractRNG) = Random.Xoshiro(_rng_seed(seed, 1))

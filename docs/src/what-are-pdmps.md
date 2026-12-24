@@ -14,12 +14,73 @@ The parameters move continuously through time according to deterministic dynamic
 These deterministic dynamics are interrupted by random events whose rates and effects depend on the current state, making the augmented process ``(x, v)`` Markov.
 This explains the name, piecewise deterministic Markov processes.
 The deterministic paths are straight lines for the Zig-Zag and Bouncy Particle samplers, and ellipses for the Boomerang sampler.
+For example, for the Bouncy Particle sampler the deterministic dynamics are given by the differential equations
+```math
+\frac{dx}{dt}=v,   \quad \frac{dv}{dt}=0.
+```
+Before the next event, the solution is ``(x(t+\tau), v(t+\tau)) = (x(t) + v(t)\tau, v(t))``.
 
+```@raw html
+<!-- Generated from a centred bivariate normal with covariance [1 0.7; 0.7 1], BouncyParticle(2, 0.0), GridThinningStrategy(),
+     x0=[-1.6, -0.5], theta0=[1.0, 0.6], seed=1, and stop=EventCountCriterion(5).
+     Only actual reflection events are marked; the last segment extends into the zero-rate region after event 5.
+     Refreshments are omitted here and discussed below. -->
+<figure style="max-width: 400px; margin: 1.2em auto;">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 362" style="display:block;width:100%;height:auto" role="img" aria-labelledby="bps-five-title bps-five-desc">
+<title id="bps-five-title">Bouncy Particle trajectory with five reflection events</title>
+<desc id="bps-five-desc">A particle follows six straight line segments through two-dimensional parameter space, changing direction at each of five numbered reflections. Arrows show the direction of travel. Ellipses show the contours of a correlated normal target.</desc>
+<g fill="none" stroke="var(--vp-c-divider)" stroke-width="1">
+<rect x="34" y="14" width="322" height="322" />
+<path d="M 34 175.0 H 356 M 195.0 14 V 336" stroke-dasharray="3 4" />
+</g>
+<g fill="none" stroke="var(--vp-c-text-3)" stroke-opacity="0.7" stroke-width="1">
+<ellipse cx="195.0" cy="175.0" rx="87.47" ry="36.74" transform="rotate(-45 195.0 175.0)" />
+<ellipse cx="195.0" cy="175.0" rx="174.93" ry="73.49" transform="rotate(-45 195.0 175.0)" />
+</g>
+<polyline points="87.67,208.54 335.87,59.62 123.21,60.43 104.51,280.52 255.16,88.89 307.89,155.24 265.21,147.52" fill="none" stroke="var(--vp-c-brand-1)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+<g fill="var(--vp-c-brand-1)" stroke="none">
+<polygon points="228.47,124.06 221.69,132.21 218.09,126.21" />
+<polygon points="213.91,60.08 223.90,56.54 223.92,63.54" />
+<polygon points="112.50,186.46 109.86,176.20 116.84,176.79" />
+<polygon points="190.46,171.19 187.03,181.22 181.53,176.89" />
+<polygon points="287.28,129.29 278.31,123.64 283.79,119.29" />
+<polygon points="279.50,150.10 289.96,148.44 288.72,155.32" />
+</g>
+<circle cx="87.67" cy="208.54" r="4" fill="var(--vp-c-text-1)" />
+<g fill="var(--vp-c-bg)" stroke="var(--vp-c-brand-1)" stroke-width="2">
+<circle cx="335.87" cy="59.62" r="4.2" />
+<circle cx="123.21" cy="60.43" r="4.2" />
+<circle cx="104.51" cy="280.52" r="4.2" />
+<circle cx="255.16" cy="88.89" r="4.2" />
+<circle cx="307.89" cy="155.24" r="4.2" />
+</g>
+<g fill="var(--vp-c-text-1)" font-family="inherit" font-size="13" font-weight="500">
+<text x="77.67" y="224.54" text-anchor="end">Start</text>
+<text x="346.87" y="52.62" text-anchor="start">1</text>
+<text x="115.21" y="51.43" text-anchor="end">2</text>
+<text x="94.51" y="295.52" text-anchor="end">3</text>
+<text x="251.16" y="75.89" text-anchor="end">4</text>
+<text x="318.89" y="160.24" text-anchor="start">5</text>
+</g>
+<g fill="var(--vp-c-text-2)" font-size="13" font-family="inherit">
+<text x="195.0" y="356" text-anchor="middle">x₁</text>
+<text x="17" y="175.0" text-anchor="middle" transform="rotate(-90 17 175.0)">x₂</text>
+</g>
+</svg>
+</figure>
+```
+
+Example of a Bouncy Particle trajectory targeting a bivariate normal distribution with five events where the process changes direction.
+The grey ellipses are contours of the posterior density, and the filled dot is the starting position.
+The numbered points are _reflection events_ where the process changes direction.
+
+The deterministic dynamics above would imply a particle would move in the same direction forever, if it weren't interrupted by events.
+These events occur according to a rate function.
+When an event occurs, typically the direction of the process changes instantly by adjusting the velocity.
+For this we need some more notation.
 As is common in the PDMP literature, the posterior is written as
 ``\pi(x) \propto \exp(-U(x))``, so ``U`` is the _negative_ log posterior.
-
-Events happen according to a rate function.
-For example, the Bouncy Particle Sampler [BouchardCote2018](@cite) has the reflection rate function
+The Bouncy Particle Sampler [BouchardCote2018](@cite) has the reflection rate function
 ```math
 \lambda(x, v) = \max\{0,\ \langle v, \nabla U(x) \rangle\},
 ```
@@ -63,7 +124,7 @@ alg = GridThinningStrategy()
 x0 = [-1.5, 1.5]
 
 function sample_path(flow, model, alg, x0, T; seed=1)
-    chains = pdmp_sample(copy(x0), flow, model, alg, 0.0, T; seed=seed, progress=false)
+    chains = pdmp_sample(model, flow, alg; x0=x0, T=T, seed=seed, progress=false)
     return Matrix(PDMPDiscretize(chains, 0.01))   # one row per 0.01 time units
 end
 
@@ -189,7 +250,7 @@ For means, (co)variances and inclusion probabilities PDMPSamplers computes these
 == Julia
 
 ```@example pdmp
-chains = pdmp_sample(2, ZigZag(2), model, alg, 0.0, 10_000.0; progress=false)
+chains = pdmp_sample(model, ZigZag(2), alg; T=10_000.0, progress=false)
 (mean = mean(chains), cov = cov(chains))
 ```
 
@@ -216,7 +277,7 @@ Many concepts from MCMC carry over to PDMPs, as shown below.
 | draws | the path; `PDMPDiscretize` gives draws at regular times |
 | proposal and accept/reject step | none; the particle only changes direction at events |
 | step size, number of leapfrog steps | none |
-| warmup / burn-in | warmup time (7th argument of `pdmp_sample` in Julia, `t_warmup` in R) |
+| warmup / burn-in | warmup time (`t_warmup` in both languages) |
 | effective sample size | `ess(chains)`, computed from the path |
 
 ## Simulating the event times
@@ -291,7 +352,8 @@ PDMPs have the appealing property that they can remain exact when the gradient i
 For example, in many generalized linear models, the gradient for ``N`` observations is a sum of ``N`` terms.
 A PDMP with an appropriate subsampling event mechanism stays exact if we replace the gradient at a proposed event by an unbiased estimate from only a few observations, as long as the bound used for thinning covers every possible minibatch along the deterministic trajectory.
 Each event then costs a handful of observations instead of evaluating the whole data set, while the output still targets the exact posterior.
-Discrete-time MCMC samplers such as Hamiltonian Monte Carlo typically cannot use subsampled gradients without changing the target posterior. For more details, see [Subsampling](subsampling.md).
+Discrete-time MCMC samplers such as Hamiltonian Monte Carlo typically cannot use subsampled gradients without changing the target posterior.
+For more details, see [Subsampling](subsampling.md).
 
 ## Further reading
 

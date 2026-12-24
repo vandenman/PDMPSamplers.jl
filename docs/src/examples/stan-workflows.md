@@ -1,20 +1,18 @@
 # Stan targets and variable selection
 
-These examples pair the workflows from the original PDMPSamplersR Stan
-vignette with Julia calls to PDMPSamplers.jl. They cover a multivariate normal,
-two event-time strategies, independent and correlated spike-and-slab priors,
-logistic regression, and a Bayesian two-sample test. The paired Stan examples use the same model and data in R and Julia.
-The correlated-slab example uses the language-specific dependent-slab interfaces.
-
-The examples assume [R setup](../r/getting-started.md) or [Julia
-installation](../getting-started.md). A run length `T` is continuous time;
-increase it and check `ess` for a substantive analysis.
+If you have previously used Stan with Hamiltonian Monte Carlo, you can often reuse the same Stan model with PDMPSamplers.
+Stan provides the log posterior and its gradients, while PDMPSamplers uses these gradients to simulate the PDMP trajectory.
+The following examples show how to use different event-time algorithms and add spike-and-slab variable selection to Stan models in R and Julia.
+We start with distributions for which we know what the answer should be, then move on to a logistic regression and a Bayesian two-sample test.
 
 ## A multivariate normal: Zig-Zag and two event clocks
 
-The model is a bivariate normal with known mean and covariance. `mean` and
-`cov` integrate along the path. Changing the event-time strategy leaves the
-target unchanged.
+Let's start with a bivariate normal target with known mean and covariance.
+We use the Zig-Zag sampler twice, with two different algorithms for simulating event times.
+The first uses grid thinning, which constructs the bounds on the event rates automatically.
+The second uses a user-supplied bound on the curvature of the log density.
+The negative log density of a multivariate normal is quadratic, so its gradient and curvature are particularly simple.
+Both algorithms target the same distribution.
 
 :::tabs key:language
 
@@ -34,11 +32,13 @@ grid <- pdmp_sample(model, flow, grid_thinning_strategy(),
                     T = 10000, seed = 42, show_progress = FALSE)
 mean(grid)
 cov(grid)
+ess(grid)
 
 # An alternative clock with a user-supplied curvature bound.
 bounded <- pdmp_sample(model, flow, thinning_strategy(5),
                        T = 10000, seed = 43, show_progress = FALSE)
 mean(bounded)
+ess(bounded)
 ```
 
 == Julia
@@ -58,30 +58,33 @@ data = (N=2, mu=[1.0, -1.0], sigma=[1.0 0.5; 0.5 2.0])
 
 model = PDMPModel(model_file, data)
 d = model.d
-grid = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(),
-                   0.0, 10_000.0; seed=42, progress=false)
+grid = pdmp_sample(model, ZigZag(d), GridThinningStrategy();
+                   T=10_000.0, seed=42, progress=false)
 mean(grid)
 cov(grid)
+ess(grid)
 
-bounded = pdmp_sample(d, ZigZag(d), model,
-                      ThinningStrategy(GlobalBounds(5.0, d)),
-                      0.0, 10_000.0; seed=43, progress=false)
+bounded = pdmp_sample(model, ZigZag(d),
+                      ThinningStrategy(GlobalBounds(5.0, d));
+                      T=10_000.0, seed=43, progress=false)
 mean(bounded)
+ess(bounded)
 ```
 
 :::
 
-For a larger normal target, replace `mu` and `Sigma` with vectors and matrices
-of the desired dimension. The same summary calls compare the estimate with
-the known target; plots can put estimated means and covariance entries against
-their true values.
+The estimates of the mean and covariance should be close to the values used to construct the target.
+In both languages, `ess()` computes the effective sample size from the continuous-time trajectory.
+We can use the effective sample sizes from a pilot run to determine the desired simulation time, increasing `T` until the estimates of the parameters of interest are sufficiently precise.
+For a larger normal target, replace `mu` and `Sigma` with a vector and a covariance matrix of the desired dimension, and choose a suitable bound if you use the second event-time strategy.
 
 ## Independent spike-and-slab prior
 
-Take independent normal slabs and Bernoulli inclusion indicators. If the slab
-density at zero is ``s_i(0)`` and prior inclusion probability is ``p_i``, the
-release rate is ``\kappa_i=p_i s_i(0)/(1-p_i)``. The Stan model supplies the
-all-active normal density; the sticky sampler supplies the spikes.
+Suppose we want to sample from a distribution with three coefficients, each with a spike-and-slab prior, without any data.
+The coefficients have independent normal slabs with standard deviation one and means 0.7, 0, and -0.4.
+We give the three coefficients respective prior inclusion probabilities of 0.7, 0.3, and 0.5.
+As discussed in the [variable selection tutorial](../variable-selection.md), the release rate for the standard Zig-Zag is ``\kappa_i=p_i s_i(0)/(1-p_i)``, where ``s_i(0)`` is the slab density at zero and ``p_i`` the prior inclusion probability.
+The Stan model specifies the joint density of the coefficients when they are all included, and the sticky sampler takes care of the spikes at zero.
 
 ```@raw html
 <p>For Julia, download <a href="../stan/mvnormal.stan" download>the Stan model</a>
@@ -120,22 +123,24 @@ data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
 model = PDMPModel(model_file, data)
 p = [0.7, 0.3, 0.5]
 κ = p ./ (1 .- p) .* [pdf(Normal(μ[i], 1), 0) for i in 1:3]
-fit = pdmp_sample(3, ZigZag(3), model,
-                  Sticky(GridThinningStrategy(), κ),
-                  0.0, 20_000.0; seed=42, progress=false)
+fit = pdmp_sample(model, ZigZag(3),
+                  Sticky(GridThinningStrategy(), κ);
+                  T=20_000.0, seed=42, progress=false)
 inclusion_probs(fit)
 mean(fit)
 ```
 
 :::
 
+The estimated inclusion probabilities should be close to the specified prior probabilities, since we are sampling from the prior in this example.
+The posterior mean of a coefficient in the presence of the spike includes the periods when that coefficient is zero.
+
 ### Beta-binomial inclusion with independent slabs
 
-Replacing separate Bernoulli indicators with a beta-binomial model prior
-shares one latent inclusion probability across the coordinates. The sampler
-therefore changes release rates with the current model size. This is the
-independent-slab beta-binomial case from the R vignette; the correlated-slab
-version follows below.
+In the previous example, the probability of including a given coefficient was fixed.
+An alternative is to let all three coefficients share an unknown inclusion probability ``p\sim\operatorname{Beta}(1,1)``, with independent Bernoulli inclusion indicators given ``p``.
+After integrating out ``p``, the number of included predictors has a beta-binomial distribution, and the sampler accounts for the dependence of the release rates on the current model size.
+For our prior-only example, the four possible model sizes (zero through three) each have prior probability one quarter.
 
 :::tabs key:language
 
@@ -168,9 +173,9 @@ data = (N=3, mu=μ, sigma=Matrix{Float64}(I, 3, 3))
 model = PDMPModel(model_file, data)
 mpdfs = [pdf(Normal(μ[i], 1), 0) for i in 1:3]
 κ = BetaBernoulliKappa(1.0, 1.0, mpdfs, trues(3))
-fit = pdmp_sample(3, ZigZag(3), model,
-                  Sticky(GridThinningStrategy(), κ, trues(3)),
-                  0.0, 20_000.0; seed=43, progress=false)
+fit = pdmp_sample(model, ZigZag(3),
+                  Sticky(GridThinningStrategy(), κ, trues(3));
+                  T=20_000.0, seed=43, progress=false)
 inclusion_probs(fit)
 draws = Matrix(PDMPDiscretize(fit, 1.0))
 [count(==(k), vec(sum(draws .!= 0; dims=2))) / size(draws, 1) for k in 0:3]
@@ -180,17 +185,10 @@ draws = Matrix(PDMPDiscretize(fit, 1.0))
 
 ## Correlated slab and beta-binomial model prior
 
-A diagonal slab can use the independent release rates above. A correlated
-slab needs the active-face distribution when some coefficients are zero.
-Use `dense_gaussian_slab()` in R or `DependentSlabTarget` in Julia; both
-construct those active-face distributions. The earlier R vignette called a
-non-diagonal covariance a general limitation because it combined a dense Stan
-prior with independent slab release rates. That *combination* does not define
-the intended spike-and-slab posterior; the dependent slab interface resolves
-it.
-
-The same construction accepts a beta-binomial model prior, which makes the
-inclusion indicators dependent.
+We can also let the coefficients have a correlated Gaussian slab, in addition to dependence between the inclusion indicators.
+For this example, we use two coefficients with prior inclusion probability ``p\sim\operatorname{Beta}(1,2)`` and a joint Gaussian slab with covariance 0.35 between the coefficients.
+The [dependent slab guide](../dependent-slabs.md) explains why the release rates and prior gradient need to change with the set of included coefficients in this setting.
+In R, we can specify the coefficients in the slab by their Stan parameter names, while the Julia example demonstrates the same target using a manually specified gradient.
 
 :::tabs key:language
 
@@ -233,7 +231,7 @@ model = PDMPModel(target)
 flow = ZigZag(2)
 clock = default_aggregate_unstick_clock(slab, prior, flow)
 alg = AggregateSticky(GridThinningStrategy(), clock, trues(2))
-fit = pdmp_sample(2, flow, model, alg, 0.0, 20_000.0;
+fit = pdmp_sample(model, flow, alg; T=20_000.0,
                   seed=42, progress=false)
 inclusion_probs(fit)
 draws = Matrix(PDMPDiscretize(fit, 1.0))
@@ -242,13 +240,21 @@ draws = Matrix(PDMPDiscretize(fit, 1.0))
 
 :::
 
-The [dependent slab guide](../dependent-slabs.md) explains the general
-construction and supported dynamics.
+The estimates of the model-size probabilities illustrate how the beta-binomial prior distributes probability across models of different sizes.
+The same approach applies when we add a likelihood to the model.
 
 ## Logistic regression with variable selection
 
-Here the intercept is always active and the regression coefficients can
-freeze at zero. Both paths use the same Stan model and simulated data.
+Let's now turn to a statistical model for observed data.
+We use a logistic regression with 60 binary observations and four predictors, where the probability of observing a one is
+
+```math
+\Pr(y_i=1\mid\alpha,\beta)=\frac{1}{1+\exp[-(\alpha+x_i^\top\beta)]}.
+```
+
+We assign the four regression coefficients independent spike-and-slab priors with prior inclusion probabilities 0.5 and normal slabs with mean zero and standard deviation 10.
+The intercept ``\alpha`` has the same normal prior and is always included, which we specify by setting its ``\kappa`` to infinity.
+Both languages use the same simulated data and Stan model.
 
 ```@raw html
 <p>Download <a href="../stan/logistic_regression.stan" download>the Stan model</a>
@@ -283,20 +289,30 @@ model = PDMPModel(model_file, data_file)
 @assert model.d == 5
 κ = [Inf; fill(pdf(Normal(0, 10), 0), 4)]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false; trues(4)]))
-fit = pdmp_sample(5, ZigZag(5), model, alg, 0.0, 20_000.0;
+fit = pdmp_sample(model, ZigZag(5), alg; T=20_000.0,
                   seed=42, progress=false)
 hcat(mean(fit), inclusion_probs(fit))
 ```
 
 :::
 
+The posterior inclusion probabilities quantify the evidence for including each predictor given the data and the specified priors.
+
 ## A Bayesian two-sample test
 
-The second coordinate is a standardized effect ``\delta`` with a Cauchy
-slab. Its posterior inclusion probability yields the Bayes factor by dividing
-posterior inclusion odds by prior inclusion odds. Both examples use prior
-inclusion probability `0.5`, so the prior odds are `1`. They load the same
-Stan model and data.
+As another application of sticky samplers, suppose we have observations from two groups and we want to test the hypothesis that their means differ.
+We assume normal distributions with a common standard deviation ``\sigma`` and means ``\mu_1=\mu-\delta\sigma/2`` and ``\mu_2=\mu+\delta\sigma/2``, where ``\delta`` is the standardized difference between the means.
+We use a Cauchy slab with location zero and scale one for ``\delta``, together with a spike at zero for the null hypothesis.
+The grand mean and residual standard deviation remain active.
+
+A sticky sampler allows us to estimate the posterior probability of the null and alternative models from the fraction of time ``\delta`` is equal to zero or away from zero.
+If ``p_0`` is the prior probability of the alternative hypothesis and ``p_1`` its posterior probability, then the Bayes factor in favor of the alternative is
+
+```math
+\operatorname{BF}_{10}=\frac{p_1/(1-p_1)}{p_0/(1-p_0)}.
+```
+
+In the example below, we assume equal prior probabilities for the null and alternative hypotheses, so the Bayes factor is simply the posterior inclusion odds of ``\delta``.
 
 ```@raw html
 <p>Download <a href="../stan/ttest.stan" download>the Stan model</a>
@@ -333,7 +349,7 @@ model = PDMPModel(model_file, data_file)
 @assert model.d == 3  # mu, delta, log(sigma) on the unconstrained scale
 κ = [Inf, pdf(Cauchy(0, 1), 0), Inf]
 alg = Sticky(GridThinningStrategy(), κ, BitVector([false, true, false]))
-fit = pdmp_sample(3, ZigZag(3), model, alg, 0.0, 100_000.0;
+fit = pdmp_sample(model, ZigZag(3), alg; T=100_000.0,
                   seed=42, progress=false)
 p_delta = inclusion_probs(fit)[2]
 bayes_factor = p_delta / (1 - p_delta)
@@ -341,10 +357,7 @@ bayes_factor = p_delta / (1 - p_delta)
 
 :::
 
-The original R vignette also compares this estimate with
-`BayesFactor::ttestBF(x, y, rscale = 1)`. The external calculation is an
-optional check; the PDMP Bayes factor follows from the same inclusion odds in
-either language.
+We can compare the estimate with the Bayes factor from the R package BayesFactor, using the same scale of the effect size prior.
 
 ```r
 data <- jsonlite::fromJSON(data_file)
@@ -355,10 +368,10 @@ c(PDMP = bayes_factor,
 
 ## Saving the result
 
-R materializes event data by default, so `saveRDS(fit, "fit.rds")` and
-`readRDS("fit.rds")` work. `materialize = FALSE` retains a live Julia
-reference; assign `fit <- materialize(fit)` before saving that result. Julia
-can serialize a `PDMPChains` object in a compatible Julia environment:
+The output contains the continuous-time trajectory of the sampler, which we can save to a file and use later to compute posterior summaries.
+R stores the event data in the result by default, so we can use `saveRDS()` and `readRDS()`.
+If you used `materialize = FALSE`, the result refers to a live Julia object, and you need to call `materialize()` before saving it to disk.
+In Julia, we can serialize a `PDMPChains` object and load it in a compatible Julia environment.
 
 :::tabs key:language
 

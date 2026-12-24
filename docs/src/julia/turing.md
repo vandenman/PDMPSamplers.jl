@@ -1,6 +1,9 @@
 # Turing.jl models
 
-PDMPSamplers.jl samples Turing.jl models through DynamicPPL. Load both packages to enable the integration. Parameters are sampled on the unconstrained scale; transform constrained parameters before interpreting them.
+If you use Turing.jl to specify Bayesian models in Julia, you can pass the model to `PDMPModel` and use PDMPSamplers to generate the posterior trajectories.
+The integration uses DynamicPPL to obtain the log posterior and automatic differentiation to compute the gradient.
+In the following example, we estimate the mean and standard deviation of a normal distribution with normal and half-normal priors, respectively.
+The equivalent brms model is provided for R.
 
 :::tabs key:language
 
@@ -25,7 +28,7 @@ turing_model = normal_model([1.2, 1.5, 1.8, 1.1, 1.4])
 model = PDMPModel(turing_model, ADTypes.AutoForwardDiff(); needs_hvp=true)
 
 d = model.d
-chains = pdmp_sample(d, ZigZag(d), model, GridThinningStrategy(), 0.0, 10_000.0; progress=false)
+chains = pdmp_sample(model, ZigZag(d), GridThinningStrategy(); T=10_000.0, progress=false)
 nothing # hide
 ```
 
@@ -47,8 +50,9 @@ fit <- brm_pdmp(
 
 :::
 
-The parameters are in the order of the model, on the unconstrained scale:
-here `μ` and `log(σ)`. Transform the draws back to interpret them:
+As with the Stan interface, the Turing.jl integration samples all parameters on the unconstrained scale.
+For this model, the two coordinates are ``\mu`` and ``\log(\sigma)``.
+We can compute the mean of ``\sigma`` on its original scale by transforming each discretized draw and then taking the mean.
 
 :::tabs key:language
 
@@ -73,9 +77,8 @@ c(mu = mean(draws[, "b_x0"]), sigma = mean(draws[, "sigma"]))
 
 ## Regression with adaptive dynamics
 
-The same interface works with a regression model. Here
-`AdaptiveBoomerang` learns a reference distribution during warmup, then
-records two chains for the requested main run length.
+The same interface works for more complicated models, such as regression models.
+The worked example uses the Adaptive Boomerang to learn a reference distribution during warmup and then obtains posterior estimates from two independent chains.
 
 See the [shared regression example](../examples/regression.md) for the Turing.jl and brms code.
 
@@ -83,21 +86,17 @@ See [brms models](../r/brms.md) for the R interface.
 
 ### Automatic differentiation backends
 
-Any backend supported by
-[DifferentiationInterface.jl](https://github.com/gdalle/DifferentiationInterface.jl)
-works for the gradient. ForwardDiff is the simplest choice for models with
-few parameters. For larger models a reverse-mode backend such as Mooncake is
-faster, but it cannot compute Hessian-vector products on its own. Either
-leave them out, in which case `GridThinningStrategy` computes the curvature
-from two gradients:
+The gradient is calculated by an automatic differentiation backend through [DifferentiationInterface.jl](https://github.com/gdalle/DifferentiationInterface.jl).
+ForwardDiff is a convenient choice for models with relatively few parameters.
+For larger models, a reverse-mode backend such as Mooncake may be more efficient.
+If you provide gradients only, the grid thinning strategy obtains curvature information from gradient evaluations.
 
 ```julia
 import Mooncake
 model = PDMPModel(turing_model, ADTypes.AutoMooncake())
 ```
 
-or combine a forward-mode backend for the second derivative with the
-reverse-mode gradient:
+You can also combine a forward-mode backend for the second derivative with a reverse-mode gradient to supply Hessian-vector products.
 
 ```julia
 import Mooncake

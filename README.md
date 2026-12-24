@@ -59,7 +59,7 @@ flow = ZigZag(d)
 alg  = GridThinningStrategy()
 
 # Start at a random point and run from time 0 to time 10 000
-chains = pdmp_sample(d, flow, model, alg, 0.0, 10_000.0)
+chains = pdmp_sample(model, flow, alg; T=10_000.0)
 
 mean(chains)  # posterior mean, integrated along the trajectory
 ```
@@ -67,14 +67,13 @@ mean(chains)  # posterior mean, integrated along the trajectory
 The documentation explains [what PDMPs are](https://vandenman.github.io/PDMPSamplers.jl/dev/what-are-pdmps),
 has tutorials on
 [variable selection](https://vandenman.github.io/PDMPSamplers.jl/dev/variable-selection) and
-[subsampling](https://vandenman.github.io/PDMPSamplers.jl/dev/subsampling), and a guide to
-[choosing a sampler](https://vandenman.github.io/PDMPSamplers.jl/dev/choosing-a-sampler).
+[subsampling](https://vandenman.github.io/PDMPSamplers.jl/dev/subsampling).
 
 ## Links
 
 - [Documentation](https://vandenman.github.io/PDMPSamplers.jl/dev/)
 - [PDMPSamplersR](https://github.com/vandenman/PDMPSamplersR), the R interface
-  ([getting started](https://vandenman.github.io/PDMPSamplers.jl/dev/r/getting-started)).
+  ([getting started](https://vandenman.github.io/PDMPSamplers.jl/dev/getting-started)).
   It runs Stan models from R.
 
 ## License

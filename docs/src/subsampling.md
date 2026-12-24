@@ -1,20 +1,31 @@
 # Subsampling
 
-The [ordinal MRF example](examples/omrf.md) pairs a custom Stan subsampling
-workflow in R with a native Julia person-level control variate.
+For models with many observations, repeatedly evaluating the gradient of the log likelihood is often the most expensive part of sampling.
+This cost grows with the number of observations because each observation contributes a term to the gradient.
+An appealing property of PDMPs is that, with an appropriate event mechanism, they can use an unbiased estimate of the gradient based on a small subset of the data and still target the exact posterior [Bierkens2019,BouchardCote2018](@cite).
+We illustrate how this works with a logistic regression.
 
-With ``N`` observations, the gradient of the log posterior is a sum of ``N``
-terms, and most samplers evaluate all of them at every step. A PDMP only uses
-the gradient to decide *whether* an event happens. That decision stays exact
-if the gradient is replaced by an unbiased estimate from a small random batch
-of observations, provided the rate bound used for thinning covers every
-observation. Each event then costs ``m \ll N`` observations, and the sampler
-still targets the exact posterior.
+## Logistic regression
 
-This page fits a logistic regression with 100 000 observations, using batches
-of 10. The two examples simulate data from the same model using their respective random number generators.
+Suppose we have ``N`` binary observations ``y_i`` with predictor vectors ``x_i`` and a vector of regression coefficients ``\beta``.
+We write the model as
 
-## Data
+```math
+y_i \mid \beta \sim \operatorname{Bernoulli}(\sigma(x_i^\top\beta)), \qquad \beta \sim \mathcal{N}(0, \tau^{-1}I),
+```
+
+where ``\sigma(z) = 1/(1+\exp(-z))`` is the logistic function and ``\tau`` is the prior precision.
+As usual, we write ``U(\beta)`` for the negative log posterior density up to an additive constant.
+The gradient is
+
+```math
+\nabla U(\beta) = \underbrace{\tau\beta}_{\text{Prior}} + \underbrace{\sum_{i=1}^{N} \big(\sigma(x_i^\top\beta)-y_i\big)x_i}_{\text{Likelihood}}.
+```
+
+The prior gradient is cheap to evaluate, but the likelihood gradient requires computing ``N`` predicted probabilities, and thus scales linearly in the number of observations.
+In the example below, we have ``100,000`` observations, four predictors, and an intercept.
+For simplicity we use independent normal priors with a standard deviation of 10 for all five coefficients.
+The two examples simulate data from the same model using their respective random number generators.
 
 :::tabs key:language
 
@@ -27,10 +38,10 @@ logistic(η) = 1 / (1 + exp(-η))
 
 Random.seed!(1)
 N, d = 100_000, 5
-X = [ones(N) randn(N, d - 1)]               # intercept and four predictors
+X = [ones(N) randn(N, d - 1)]
 β_true = [-0.5, 1.0, -0.5, 0.25, 0.0]
 y = Float64.(rand(N) .< logistic.(X * β_true))
-prior_precision = 0.01                       # β ~ N(0, 10²)
+prior_precision = 0.01
 nothing # hide
 ```
 
@@ -52,17 +63,61 @@ dat <- data.frame(y = y, X)
 
 :::
 
-## The control variate
+## Subsampling with control variates
 
-Subsampling needs a reference point ``\hat\beta`` (the *anchor*) close to the
-posterior mode. We find the mode with a few Newton steps:
+Let ``g_i(\beta) = (\sigma(x_i^\top\beta)-y_i)x_i`` be the contribution of the ``i``th observation to the negative log likelihood gradient.
+If we draw a uniformly random subset ``S`` of ``m`` observations without replacement, an unbiased estimator of the full gradient is
+
+```math
+\widehat{\nabla U}(\beta;S) = \tau\beta + \frac{N}{m}\sum_{i\in S} g_i(\beta).
+```
+Here, ``\sum_{i\in S}`` is a sum over the random subset, and ``\frac{N}{m}`` rescales it to give an unbiased estimate of the full likelihood gradient.
+However, using this directly has a problem.
+Even at the posterior mode, individual observations can make large contributions to the gradient.
+In the full sum, these might cancel out, but in the random subsample they need not.
+Therefore, a small subset may give a very noisy estimate of the full gradient.
+For a fixed minibatch size, the variance of this estimator can grow quadratically with ``N``.[^subsampling-variance]
+With an appropriate event mechanism, the process still has the exact posterior as its stationary distribution.
+In practice, however, this causes the PDMP to change direction unnecessarily often and reduces the efficiency of the process.
+
+We can reduce this variance by using a *control variate*.
+[Control variates](https://en.wikipedia.org/wiki/Control_variates) are essentially a form of linear regression applied to estimating this noisy gradient.
+We use an auxiliary random quantity with a known expectation, the control variate, to predict part of the noisy gradient estimator.
+If the control variate is correlated with the estimator, subtracting its deviation from its known expectation with a suitable coefficient reduces the variance while preserving the expectation.
+
+Let's make this more concrete.
+We choose a reference point ``\hat\beta`` near the posterior mode, called the anchor, and compute the full likelihood gradient at that point once.
+We then express the full gradient as
+
+```math
+\nabla U(\beta) = \underbrace{\tau\beta + \sum_{i=1}^{N}g_i(\hat\beta)}_{\text{Deterministic part}} + \sum_{i=1}^{N}\underbrace{\big(g_i(\beta)-g_i(\hat\beta)\big)}_{r_i(\beta)}.
+```
+
+For logistic regression, the residual ``r_i(\beta)`` is particularly simple because the observed response cancels from the difference.
+
+```math
+r_i(\beta) = \big(\sigma(x_i^\top\beta)-\sigma(x_i^\top\hat\beta)\big)x_i.
+```
+
+The sum of gradients at the anchor is cached and the prior gradient is still cheap to evaluate, so only the residual sum requires subsampling.
+Our new estimator is
+
+```math
+\widehat{\nabla U}(\beta;S) = \tau\beta + \sum_{i=1}^{N}g_i(\hat\beta) + \frac{N}{m}\sum_{i\in S}r_i(\beta).
+```
+
+It is again unbiased, and when ``\beta=\hat\beta`` every residual is zero, so the estimator equals the full gradient for every subset.
+If the posterior is concentrated around the anchor, we can estimate the gradient accurately with very few observations.
+
+For this logistic regression, a few Newton iterations give us a good anchor.
+We use the same Newton iterations in both languages for this example.
 
 :::tabs key:language
 
 == Julia
 
 ```@example sub
-function full_gradient!(out, β)               # negative log posterior gradient
+function full_gradient!(out, β)
     mul!(out, X', logistic.(X * β) .- y)
     out .+= prior_precision .* β
 end
@@ -75,7 +130,7 @@ for _ in 1:10
     H = X' * (p .* (1 .- p) .* X) + prior_precision * I
     β̂ .-= H \ g
 end
-β̂
+nothing # hide
 ```
 
 == R
@@ -92,134 +147,114 @@ for (i in seq_len(10)) {
   H <- crossprod(X, (p * (1 - p)) * X) + diag(prior_precision, d)
   beta_hat <- beta_hat - drop(solve(H, g))
 }
-beta_hat
 ```
 
 :::
 
-The gradient is split into a part that is cheap to evaluate exactly and a sum
-of small residuals, one per observation:
+## Simulating events with subsampled gradients
+
+For the Bouncy Particle sampler with velocity ``v``, the event rate for a chosen subset ``S`` is
 
 ```math
-\nabla U(\beta) = \underbrace{\nabla U_{\text{lik}}(\hat\beta) + \tau\beta}_{\text{deterministic}}
-  + \sum_{i=1}^N \underbrace{\bigl(\sigma(x_i^\top\beta) - \sigma(x_i^\top\hat\beta)\bigr)\, x_i}_{r_i(\beta)},
+\lambda_S(\beta,v) = \max\big(0, v^\top\widehat{\nabla U}(\beta;S)\big).
 ```
 
-where ``\sigma`` is the logistic function and ``\tau`` the prior precision.
-The sampler estimates the sum from a random batch. Near the mode the
-residuals are small, which keeps the estimate precise.
-
-:::tabs key:language
-
-== Julia
-
-```@example sub
-anchor = copy(β̂)
-anchor_gradient = X' * (logistic.(X * anchor) .- y)
-
-deterministic!(out, β) = (out .= anchor_gradient .+ prior_precision .* β)
-
-# Unscaled sum of the residuals of the observations in `subset`
-function residuals!(out, β, subset, anchor)
-    fill!(out, 0.0)
-    for i in subset
-        xi = view(X, i, :)
-        out .+= (logistic(dot(xi, β)) - logistic(dot(xi, anchor))) .* xi
-    end
-    return out
-end
-nothing # hide
-```
-
-== R
-
-`brm_pdmp()` constructs the control variate automatically for supported regression models when `subsampling = brms_subsampling(...)` is supplied. The mode computed above is used for the Laplace comparison below.
-
-:::
-
-## The envelope
-
-For thinning, the sampler needs a bound on each observation's contribution to
-the event rate along the path. The logistic function has slope at most
-``1/4``, so for the Bouncy Particle sampler
+The event rate is a nonlinear function of the gradient estimate, so its expectation can differ from the full-gradient event rate.
+At an event associated with ``S``, the velocity is reflected using the same gradient estimate that determined the event rate.
+Write ``R_Sv`` for the reflected velocity, which reverses the component of ``v`` in the direction of the gradient estimate.
+Hence the difference between the outgoing and incoming reflection rates is
 
 ```math
-|\langle v, r_i(\beta)\rangle| \le \tfrac14 \|x_i\|^2 \cdot \|v\|\, \|\beta - \hat\beta\|.
+\lambda_S(\beta,v)-\lambda_S(\beta,R_Sv)=v^\top\widehat{\nabla U}(\beta;S).
 ```
 
-Along the path ``\beta + vt``, the last factor is at most
-``\|\beta - \hat\beta\| + \|v\| t``, which is affine in ``t``. A
-`SeparableResidualEnvelope` takes the observation weights
-``\tfrac14\|x_i\|^2`` and this common scale. It also draws the batch with
-probabilities proportional to the weights.
+Its expectation over uniformly drawn subsets is ``v^\top\nabla U(\beta)``, which is the quantity needed to balance the deterministic motion in the stationary distribution.
 
-:::tabs key:language
+To simulate these events efficiently using [Poisson thinning](what-are-pdmps.md#Simulating-the-event-times), we need an upper bound on the rates along the deterministic trajectory for every possible subset.
+A useful way to construct such a bound is to bound the contribution of each individual residual.
+The logistic function has a derivative of at most ``1/4``, which gives
 
-== Julia
-
-```@example sub
-weights = reshape([0.25 * sum(abs2, view(X, i, :)) for i in 1:N], 1, :)
-
-envelope = SeparableResidualEnvelope(weights,
-    (out, state, flow, t) -> begin
-        speed = norm(state.ξ.θ)
-        out[1] = speed * (norm(state.ξ.x - anchor) + speed * t)
-    end; certified_affine=true)
-
-cv = SubsampledControlVariate(deterministic!, residuals!, envelope, anchor, 10;
-    deterministic_hvp! = (out, β, v) -> (out .= prior_precision .* v))
-model = PDMPModel(d, cv)
-nothing # hide
+```math
+\left|v^\top r_i(\beta)\right| \leq \frac{1}{4}\|x_i\|^2\|v\|\|\beta-\hat\beta\|.
 ```
 
-== R
+Since the Bouncy Particle moves along ``\beta_t=\beta+vt`` between events, we have a bound at every ``t\geq0``.
 
-`brm_pdmp()` also constructs the rate envelope automatically for this logistic regression. See the R sampling tab below.
+```math
+b_i(t) = \underbrace{\frac{1}{4}\|x_i\|^2}_{\text{Observation weight}}\underbrace{\|v\|\|\beta+vt-\hat\beta\|}_{\text{Common time-dependent factor}}.
+```
+
+The observation weights are independent of the current position and velocity and can be precomputed.
+The remaining factor is the same for every observation, so evaluating the aggregate residual bound along the trajectory is cheap.
+The distance to the anchor is convex in time along this trajectory, so its maximum over a closed grid cell is attained at one of the endpoints.
+PDMPSamplers combines this residual bound with a bound on the deterministic part of the event rate and uses it to propose event times.
+
+::: details How the sampler selects a minibatch
+
+Write ``D(t)`` for an upper bound on the event rate from the deterministic gradient and ``b_i(t)`` for the bound on observation ``i`` above.
+Then the rate associated with subset ``S`` is bounded by
+
+```math
+M_S(t)=D(t)+\frac{N}{m}\sum_{i\in S}b_i(t).
+```
+
+Let ``p_0(S)`` be the probability of subset ``S`` under the uniform, without-replacement subsampling design.
+The aggregate proposal rate is bounded by the expectation of the subset bound under this design,
+
+```math
+\overline M(t)=\sum_S p_0(S)M_S(t)=D(t)+\sum_{i=1}^{N}b_i(t).
+```
+
+At a proposal, a subset is selected with probability proportional to ``p_0(S)M_S(t)``.
+This can be done without enumerating all subsets because the residual bound is additive over observations.
+In particular, when a proposal is generated from the residual part of the bound, one observation is selected in proportion to its bound and the remaining ``m-1`` are sampled uniformly from the other observations.
+The proposal is accepted with probability ``\lambda_S(\beta_t,v)/M_S(t)`` (possibly via intermediate thinning steps), so the rate of accepted events associated with subset ``S`` is exactly ``p_0(S)\lambda_S(\beta_t,v)``.
+The ``N/m`` scaling of the gradient estimate therefore corresponds to the uniform *base* design, even though the subsets evaluated during thinning are preferentially drawn from those with larger rate bounds.
 
 :::
 
 ## Sampling
 
+For logistic regression, `logistic_subsampling()` in Julia and `brms_subsampling()` in R construct the control variate and its residual envelope for us.
+The sampler scales the residual sum by ``N/m`` internally.
+We use minibatches of ten observations and run the Bouncy Particle sampler for 50 time units after 10 time units of warmup, keeping the anchor fixed at the approximate posterior mode.
+
 :::tabs key:language
 
 == Julia
 
 ```@example sub
+cv = logistic_subsampling(X, y, 10; anchor=β̂, prior_precision)
+model = PDMPModel(d, cv)
 flow = BouncyParticle(d, 1.0)
-chains = pdmp_sample(copy(anchor), flow, model, GridThinningStrategy(), 0.0, 50.0;
-    progress=false)
+alg = GridThinningStrategy()
+chains = pdmp_sample(model, flow, alg; x0=β̂, T=50.0, t_warmup=10.0,
+                     seed=42, progress=false)
 round.(ess(chains))
 ```
 
 == R
 
-In R, `brm_pdmp()` builds the control variate and envelope for you. It does
-this for Bernoulli and binomial regressions with a logit link, Poisson with a
-log link, Gaussian, and categorical models. Supply the number of observations per batch through `brms_subsampling()`.
-
-During warmup the anchor is moved `n_anchor_updates` times toward the region
-the sampler visits.
+The brms interface derives the residuals and envelope from the regression model and uses the mean supplied to the flow as the initial anchor.
 
 ```r
 fit <- brm_pdmp(
   y ~ 0 + x0 + x1 + x2 + x3 + x4,
-  data = dat, family = bernoulli(),
+  data = dat, family = brms::bernoulli(),
   prior = prior(normal(0, 10), class = "b"),
-  flow = bouncy_particle(), algorithm = grid_thinning_strategy(),
-  subsampling = brms_subsampling(10L, n_anchor_updates = 5L),
+  flow = bouncy_particle(mean = beta_hat), algorithm = grid_thinning_strategy(),
+  subsampling = brms_subsampling(10L),
   T = 50, t_warmup = 10,
   seed = 42, show_progress = FALSE
 )
+stopifnot(isTRUE(attr(fit, "subsampling")))
 round(drop(attr(fit, "pdmp_stats")$ct_ess))
 ```
 
 :::
 
-The posterior is concentrated (standard deviations near 0.008), so 50 time
-units are many crossings of it.
-
-The Julia sampler never evaluated the full gradient. It evaluated residuals for
-batches of 10 observations. The R example uses warmup to prepare anchors:
+The example has a concentrated posterior with standard deviations on the order of 0.008, so 50 time units allow many traversals of the posterior.
+We can inspect the number of residual batches evaluated during the retained run and the number of full gradient evaluations during sampling, including warmup.
 
 :::tabs key:language
 
@@ -229,25 +264,41 @@ batches of 10 observations. The R example uses warmup to prepare anchors:
 trace, stats = chains[1]
 (full_gradients = stats.full_gradient_calls,
  observations_per_batch = 10,
- residual_batches = stats.residual_oracle_calls)
+ residual_batches = stats.main_residual_oracle_evaluations)
 ```
 
 == R
 
 ```r
 stats <- attr(fit, "pdmp_stats")
-c(main_full_gradients = stats$main_full_gradient_calls,
+c(full_gradients = stats$full_gradient_calls,
   observations_per_batch = 10,
-  residual_batches = stats$residual_oracle_calls)
+  residual_batches = stats$main_residual_oracle_evaluations)
 ```
 
 :::
 
-## Checking the answer
+The cost of constructing or updating the anchor is incurred during preprocessing or warmup.
+During the retained run, the sampler can use the control variate without evaluating the full data gradient.
 
-With this many observations the posterior is close to normal, so the Laplace
-approximation (the normal at the mode, with covariance the inverse of the
-Hessian) is an accurate reference:
+### Hessian control variates and adaptive anchors
+
+A Hessian control variate can further reduce variance by including a damped first-order Taylor expansion of the likelihood gradient around the anchor in the deterministic part of the estimator.
+If ``H_i=\nabla g_i(\hat\beta)`` and ``\alpha(\beta)=d/(d+\|\beta-\hat\beta\|^2)``, the residual becomes
+
+```math
+r_i^{(H)}(\beta)=g_i(\beta)-g_i(\hat\beta)-\alpha(\beta)H_i(\beta-\hat\beta).
+```
+
+The deterministic gradient includes the corresponding sum ``\alpha(\beta)\sum_i H_i(\beta-\hat\beta)``, which can be evaluated using a cached Hessian.
+This preserves unbiasedness while reducing the residuals near the anchor, and both logistic subsampling interfaces support this option with `use_hcv=true` in Julia or `use_hcv = TRUE` in R.
+When an appropriate anchor is unknown, the brms interface can also update it during warmup using `n_anchor_updates` and retain several prepared anchors using `use_anchor_bank = TRUE`.
+
+## Checking the posterior estimates
+
+For this large data set, the posterior is close to Gaussian and we can obtain a good approximation to it by expanding the log posterior to second order around its mode.
+This gives the Laplace approximation, a normal distribution with mean ``\hat\beta`` and covariance ``\big(\nabla^2 U(\hat\beta)\big)^{-1}``.
+Here we can use it to check the posterior means and standard deviations estimated by the subsampled sampler.
 
 :::tabs key:language
 
@@ -273,27 +324,27 @@ round(cbind(beta_hat, summary[, "Estimate"], laplace_sd,
 
 :::
 
-The columns are the mode, the posterior mean, and the standard deviations from
-the Laplace approximation and from the sampler.
+The first two columns compare the posterior mode and the sampled posterior mean, while the last two compare the approximate and sampled posterior standard deviations.
 
-## How much faster is it?
+## When is subsampling useful?
 
-The same model fitted three ways on one machine (a 14-core Linux desktop). The table shows the smallest effective sample size over
-the five coefficients, per second of sampling:
+As the number of independent observations increases, the cost of a full gradient increases and, for regular models with a fixed number of parameters, the posterior typically becomes increasingly concentrated.
+Both effects make control-variate subsampling attractive because we can cache the gradient at the anchor and the residuals tend to be small wherever the particle spends most of its time.
+If the data set is small or the posterior is diffuse, the cost of preprocessing and the additional rejected event proposals may outweigh the savings from subsampling.
 
-| Sampler | Gradient | min ESS / second |
+For an illustration of the performance difference, we previously fitted the logistic regression above in three ways on a 14-core Linux desktop.
+The table reports the smallest effective sample size over the five regression coefficients per second of sampling.
+
+| Sampler | Gradient | Minimum ESS / second |
 | --- | --- | ---: |
-| Stan NUTS (CmdStan 2.39, `bernoulli_logit_glm`) | full | 14 |
-| Bouncy Particle | full | 26 |
-| Bouncy Particle | batches of 10 | 516 |
+| Stan NUTS (CmdStan 2.39, `bernoulli_logit_glm`) | Full | 14 |
+| Bouncy Particle | Full | 26 |
+| Bouncy Particle | Batches of 10 | 516 |
 
-All three gave the same posterior means and standard deviations. The numbers
-are from single runs and depend on the hardware. Stan's figure excludes
-warmup; the PDMPs started at the mode found above, which took well under a
-second. Stan and PDMPSamplers estimate the ESS differently, so treat the
-comparison as indicative. The advantage grows with ``N``: the cost of a
-full-gradient sampler grows linearly in ``N``, and that of the subsampled
-sampler much more slowly.
+All three methods gave comparable posterior means and standard deviations.
+These are timings from single runs and depend on the hardware and model.
+Stan's figure excludes warmup, and both PDMP samplers started at the precomputed posterior mode, which took well under a second to find.
+Stan and PDMPSamplers also estimate effective sample sizes differently.
 
 ::: details Stan model used for the comparison
 
@@ -313,15 +364,17 @@ model {
 }
 ```
 
-1000 warmup and 1000 sampling iterations, default settings.
+Stan was run with 1000 warmup and 1000 sampling iterations using its default settings.
 
 :::
 
-## When to subsample
+## Other models
 
-Subsampling pays off when ``N`` is large, the posterior is concentrated (so
-the residuals stay small), and one observation's gradient is cheap. For small
-data sets, the cost of the control variate and the looser rate bound outweigh
-the savings. For models other than these regressions you write the residuals
-and envelope yourself, as above; the [Extension interface](extension-interface.md)
-lists the functions to implement for custom envelopes.
+The construction is useful beyond logistic regression whenever the gradient of the log likelihood decomposes into contributions that can be bounded and evaluated separately.
+For example, conditional on the person and item parameters in a binary item response model, the likelihood factors over individual responses and has a related logistic structure.
+The R interface constructs control variates and envelopes for supported brms regression models, including Bernoulli and binomial regressions with a logit link, Poisson regressions with a log link, Gaussian and categorical models.
+For custom models, see `SubsampledControlVariate` in the [Julia API reference](api.md) or `stan_subsampling()` in the [R function reference](r/reference.md).
+
+[^subsampling-variance]: Conditional on the data and ``\beta``, the covariance matrix of the gradient estimator is ``\frac{N^2}{m}(1-\frac{m}{N})\Sigma_g(\beta)``, where ``\Sigma_g(\beta)`` is the empirical covariance of the individual likelihood gradient contributions with denominator ``N-1``.
+    For fixed ``m``, this grows quadratically with ``N`` if the covariance of the individual contributions remains of constant order.
+    [Agrawal2024](@cite) provides a detailed large-sample scaling analysis of the Zig-Zag process with and without control variates.

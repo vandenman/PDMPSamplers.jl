@@ -1,11 +1,11 @@
 # Stan models from Julia
 
-PDMPSamplers.jl samples Stan targets through BridgeStan. Load both packages to enable the integration. Stan parameters are sampled on the unconstrained scale, so transform positive parameters before interpreting them.
+PDMPSamplers integrates with Stan through BridgeStan, which allows us to use a Stan model to evaluate the log posterior and its gradient.
+Load both packages in Julia to enable the integration.
+You can pass the model file and a named tuple, a dictionary or a JSON file path containing the data directly to `PDMPModel`.
 
-Write the Stan model to a file and pass its path and data to `PDMPModel`.
-The data can be a named tuple, a dictionary, or a JSON file path. BridgeStan
-compiles the model the first time. The example below constructs a `StanModel`
-so its parameter names and transformations are also available.
+In the following example, we estimate the mean and standard deviation of a normal distribution with five observations, and assign independent normal and half-normal priors to the two parameters.
+We construct a `StanModel` first, which also allows us to access the parameter names and transformations through BridgeStan.
 
 :::tabs key:language
 
@@ -39,7 +39,7 @@ stan_model = StanModel(model_file, stan_data)
 model = PDMPModel(stan_model)
 
 d = model.d
-chains = pdmp_sample(d, BouncyParticle(d), model, GridThinningStrategy(), 0.0, 10_000.0; progress=false)
+chains = pdmp_sample(model, BouncyParticle(d), GridThinningStrategy(); T=10_000.0, progress=false)
 nothing # hide
 ```
 
@@ -73,8 +73,9 @@ result <- pdmp_sample(model, bouncy_particle(), grid_thinning_strategy(),
 
 :::
 
-`mean(chains)` is the mean of `mu` and `log(sigma)`. For results on the
-original scale, take draws from the path and constrain each with BridgeStan:
+The sampler operates on the unconstrained parameter scale, so `mean(chains)` gives us the posterior means of `mu` and `log(sigma)`.
+To compute the posterior mean of `sigma` on its original scale, we can discretize the path and apply the transformation to each draw, or integrate the transformed parameter along the path using its specific transformation.
+The following code illustrates these approaches.
 
 :::tabs key:language
 
@@ -101,12 +102,10 @@ mean(result, transforms = list(identity_transform(), lower_transform(0)))
 
 :::
 
-Gradients come from Stan's automatic differentiation. `GridThinningStrategy`
-also needs curvature along the path; by default this is computed from two
-gradients, which is usually fastest. Pass `PDMPModel(stan_model; hvp=true)` to
-use Stan's Hessian-vector product instead.
+Stan computes the gradient using automatic differentiation.
+The grid thinning strategy also uses curvature information along the trajectory, which is computed from gradient evaluations by default.
+To use Stan's Hessian-vector product for this purpose, construct the model with `PDMPModel(stan_model; hvp=true)`.
 
 To run Stan models from R, see [Stan models from R](../r/stan.md).
-The [worked examples](../examples/stan-workflows.md) pair R and Julia code for
-normal targets, variable selection, logistic regression, and a two-sample test.
+The [worked examples](../examples/stan-workflows.md) pair R and Julia code for normal targets, variable selection, logistic regression, and a two-sample test.
 

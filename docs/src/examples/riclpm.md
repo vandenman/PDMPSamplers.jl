@@ -1,27 +1,46 @@
-# Dependent slab selection in a RI-CLPM
+# Variable selection in a random-intercept cross-lagged panel model
 
-This example uses a bivariate, three-wave random-intercept cross-lagged panel
-model. Two cross-lagged coefficients form the selectable block. Their slab is
-a correlated Gaussian distribution, so the sampler must use the correct
-conditional slab on every active model face. The R and Julia paths below run
-the **same Stan model and data**.
+Suppose we measure two related variables, such as anxiety and depression, in the same participants on three occasions.
+We might be interested in whether a person's deviation from their typical level of anxiety predicts a subsequent deviation in depression, and vice versa, after accounting for stable differences between participants.
+A random-intercept cross-lagged panel model (RI-CLPM) separates these within-person associations from the stable between-person associations.
+This example illustrates how sticky samplers with a dependent Gaussian slab prior can select the cross-lagged effects in such a model.
+
+## Model and data
+
+Let ``z_{it}`` denote the vector of the two observed variables for person ``i`` at wave ``t``.
+We decompose it as
+
+```math
+z_{it}=\mu_t+b_i+w_{it},\qquad w_{it}=Aw_{i,t-1}+\varepsilon_{it}\quad(t\geq2),
+```
+
+where ``\mu_t`` contains the wave-specific means, ``b_i`` contains the person-specific random intercepts, and ``w_{it}`` contains the within-person deviations.
+The diagonal elements of the matrix ``A`` represent autoregressive effects and the off-diagonal elements represent cross-lagged effects.
+With Gaussian random intercepts, initial deviations, and innovations, the model implies a multivariate normal distribution for the six observed scores of each person.
+We use the sufficient statistics of these scores to evaluate the likelihood in Stan.
 
 ```@raw html
 <p>Download <a href="../stan/riclpm_sufficient.stan" download>the Stan model</a>
 and <a href="../stan/riclpm_data.json" download>the example data</a> to your
 working directory.</p>
 ```
-The data file contains a deterministic 36-person simulation from the original
-R vignette (seed `6104`): each observed trajectory is a person-specific random
-intercept plus a within-person VAR(1) process. The likelihood uses `N`,
-`z_sum`, and `z_crossprod` as sufficient statistics.
+The example data consist of a simulated sample of 36 persons measured on three occasions.
+The file contains the number of participants, the sum of their six-dimensional score vectors, and the sum of their outer products, as well as the prior specifications needed by the Stan model.
 
-## Select the cross-lagged block
+## Selecting cross-lagged effects
 
-Both languages use a beta-binomial model prior with `a = 1`, `b = 2` and
-the same 2 × 2 slab covariance. An ordinary sticky sampler with independent
-release rates would give the wrong conditional prior when one cross-lagged
-coefficient is frozen; the dependent slab interface handles that change.
+We place a spike-and-slab prior on the two cross-lagged coefficients, so there are four possible models depending on which directions of the cross-lagged association are included.
+The two coefficients have a beta-binomial model prior with hyperparameters ``a=1`` and ``b=2`` and a joint Gaussian slab with mean zero and covariance
+
+```math
+\Sigma=\begin{pmatrix}0.20&0.04\\0.04&0.16\end{pmatrix}.
+```
+
+We use the dependent slab sampler introduced in the [dependent slab guide](../dependent-slabs.md), which adjusts the prior gradient and release rates as the set of included cross-lagged effects changes.
+All other model parameters remain active.
+The following code shows how to identify the cross-lagged coefficients in a Stan model and run the sampler using three different dynamics.
+In Julia, we obtain the indices from BridgeStan's unconstrained parameter names.
+In R, we can specify the parameter block by name.
 
 :::tabs key:language
 
@@ -76,7 +95,7 @@ function sample_flow(flow, seed, warmup)
     clock = default_aggregate_unstick_clock(slab, prior, flow)
     alg = AggregateSticky(GridThinningStrategy(N=8, t_max=0.15),
                           clock, can_stick)
-    pdmp_sample(d, flow, model, alg, 0.0, 2.0, warmup;
+    pdmp_sample(model, flow, alg; T=2.0, t_warmup=warmup,
                 seed, progress=false)
 end
 
@@ -90,7 +109,9 @@ Dict(name => inclusion_probs(chains)[beta] for (name, chains) in fits)
 
 :::
 
-These short runs check that all three dynamics can traverse the model. They
-are too short for posterior conclusions. Increase `T` and check the effective
-sample size for an analysis. The [dependent slab guide](../dependent-slabs.md)
-explains the active-face target and release clocks in detail.
+## Interpreting the results
+
+The posterior inclusion probabilities of the two cross-lagged effects represent the fraction of time each effect is included in its corresponding run.
+Here we used very short runs to demonstrate the three dynamics on this model.
+For estimating the inclusion probabilities and comparing models in an applied analysis, increase the run length substantially and assess the Monte Carlo uncertainty across chains, especially for the inclusion indicators.
+The same code can be used with longer runs and data from an actual longitudinal study if the model and priors are appropriate for the application.

@@ -1,8 +1,8 @@
 # Reading R results
 
-`pdmp_sample()` returns a `pdmp_result` for both R gradient functions and Stan models. It
-contains a continuous-time path for each chain. The summary functions
-integrate over that path, rather than first choosing regularly spaced draws:
+When using `pdmp_sample()` with an R gradient function or a Stan model, the result is an object of class `pdmp_result`.
+Recall that a PDMP sampler produces a continuous-time path, so we can obtain posterior summaries by integrating over that path.
+For means, variances, covariances, quantiles and effective sample sizes, the following functions work directly with the output in Julia and R.
 
 :::tabs key:language
 
@@ -28,17 +28,15 @@ ess(chains)
 
 :::
 
-With several chains, these estimators pool their trajectories by run length by
-default. Pass `chain = 1` (or another chain number) to inspect a single chain.
-For a sticky sampler, `inclusion_probs(result)` reports the fraction of time
-each coefficient spent active. See [Variable selection](../variable-selection.md)
-for its interpretation.
+With several chains, these estimators pool their trajectories by run length by default.
+Pass `chain = 1` (or another chain number) to inspect a single chain.
+For a sticky sampler, `inclusion_probs(result)` reports the posterior inclusion probabilities as the fractions of time the respective coefficients spent active.
+See [Variable selection](../variable-selection.md) for its interpretation.
 
 ## Draws for plotting and other tools
 
-`discretize()` reads positions at regular times and returns a matrix with one
-row per draw. A path belongs to one chain, so specify `chain` when the result
-has multiple chains:
+For plotting or using software that works with MCMC draws, we can discretize the path by reading off the parameter values at regular intervals.
+`discretize()` in R and `PDMPDiscretize()` in Julia allow us to obtain one row per time point from a particular chain.
 
 :::tabs key:language
 
@@ -58,23 +56,19 @@ draws[1:min(6, size(draws, 1)), :]
 
 :::
 
-If `dt` is omitted, the package selects a spacing based on the
-continuous-time effective sample size. Discretized draws are useful for plots
-and software that expects a matrix; use the path-based estimators above for
-posterior summaries.
+In R, if `dt` is omitted, the package selects a spacing based on the continuous-time effective sample size.
+For ordinary posterior summaries, we can use the path-based estimators above, which use information along the entire trajectory.
 
 ## Constrained parameters
 
-Stan samples on an unconstrained scale. For example, a positive parameter may
-appear as its logarithm in the path. Supply the corresponding transform to
-the summary functions, or transform discretized draws before interpreting
-them. Use `stan_parameter_mapping(stan_file, standata)` to check the
-unconstrained coordinate order before assigning names or transforms.
+Stan samples on an unconstrained scale, so the entries of the path for positive parameters may represent their logarithms.
+To obtain summaries on the original scale, either supply the appropriate transform to the summary functions or transform each discretized draw before computing the summaries.
+In particular, exponentiating the mean of a log-scale parameter gives a different quantity from the posterior mean on the original scale.
+Use `stan_parameter_mapping(stan_file, standata)` to check the unconstrained coordinate order, and see the [Stan example](../julia/stan.md) for the two approaches.
 
 ```@raw html
 <p>The <a href="../r-api/reference/index.html" target="_self">result function reference</a>
 documents the arguments for <code>mean.pdmp_result</code>, <code>discretize</code>, and the other summaries.</p>
 ```
 
-`brm_pdmp()` returns a `brmsfit` instead of a `pdmp_result`; use brms methods
-such as `summary(fit)` and `fixef(fit)` for that result.
+`brm_pdmp()` returns a `brmsfit` object that you can summarize using the usual brms methods such as `summary(fit)` and `fixef(fit)`.

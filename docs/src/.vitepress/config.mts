@@ -33,7 +33,6 @@ const nav = [
     items: [
       { text: 'Julia API', link: '/api' },
       { text: 'R API', link: '/r/reference' },
-      { text: 'Extension interface', link: '/extension-interface' },
     ],
   },
   { component: 'VersionPicker' },

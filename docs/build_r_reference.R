@@ -38,7 +38,7 @@ pkg <- pkgdown::as_pkgdown(r_repo, override = list(
   navbar = list(
     structure = list(left = c("guides", "reference"), right = c("search", "github")),
     components = list(
-      guides = list(text = "R guides", href = "../r.html"),
+      guides = list(text = "Getting started", href = "../getting-started.html"),
       github = list(
         icon = "fa-github",
         href = "https://github.com/vandenman/PDMPSamplersR",

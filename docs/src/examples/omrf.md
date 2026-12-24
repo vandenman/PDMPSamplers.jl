@@ -1,22 +1,33 @@
 # Subsampling an ordinal Markov random field
 
-This example has 12 persons and three ordinal nodes with values `0`, `1`, or
-`2`. Each person's pseudolikelihood contribution contains all three node
-conditionals. A subsampling observation is therefore **one person**, not one
-node. The target has six threshold parameters and three interaction
-parameters.
+Suppose a questionnaire consists of several items with ordinal response categories and we want to model the associations between the items.
+An ordinal Markov random field (OMRF) represents these associations with a network, where an edge between two items indicates a conditional association given the other items.
+This example illustrates two features of PDMPs that are particularly relevant to network models: subsampling when many participants complete the questionnaire, and variable selection when we are interested in whether the edges are present.
 
-The R package provides a custom Stan subset hook and a certified OMRF
-residual envelope. The Julia package provides the general
-`SubsampledControlVariate` interface. The examples below use those two routes
-to the same all-active target. The R route also shows dependent slab variable
-selection on the interactions. The native Julia subsampling example samples
-the all-active model; see the [dependent slab guide](../dependent-slabs.md) for
-sticky selection with full gradients.
+## Model
+
+For illustration, we use three items with response categories 0, 1, and 2, measured in 12 participants.
+Let ``x_{ij}`` denote the value of item ``j`` for person ``i``.
+Given that person's responses to the other items, the conditional probability of observing response category ``k`` is proportional to
+
+```math
+\Pr(x_{ij}=k\mid x_{i,-j})\propto\exp\left(\alpha_{jk}+k\sum_{r\ne j}\beta_{jr}x_{ir}\right),
+```
+
+where ``\alpha_{j0}=0``, ``\alpha_{j1}`` and ``\alpha_{j2}`` are the category parameters for item ``j``, and ``\beta_{jr}=\beta_{rj}`` is the interaction between items ``j`` and ``r``.
+There are six category parameters and three distinct interaction parameters in this example.
+The model uses a pseudolikelihood formed by multiplying the conditional probabilities of all items for each participant.
+Together with the priors, this pseudolikelihood defines the distribution that we sample from in this example.
+As participants are independent, their log pseudolikelihoods add, and a single observation for subsampling is one participant's complete set of item responses.
+
+The [logistic regression tutorial](../subsampling.md) uses subsampling with a built-in control variate specification.
+Here we illustrate a more general approach for a model whose per-observation gradient and residual bound are supplied explicitly.
+The R example uses the packaged Stan pseudolikelihood and combines subsampling with sticky selection of the interactions.
+The Julia example builds a control variate for the same all-active model and shows full-gradient variable selection separately.
 
 ## Data
 
-The same fixed 12 × 3 matrix is used in both languages:
+The following fixed data matrix has one row per participant and one column per item.
 
 :::tabs key:language
 
@@ -53,11 +64,10 @@ K = 3
 
 ### The custom Stan path
 
-The bundled `omrf.stan` declares `pdmp_get_subsample_size()` and
-`pdmp_get_subsample_index()`. `compile_pdmp_stan_model()` installs the package
-header and compiler flags. Its one compiled library can evaluate the full
-likelihood, prior alone, or an unscaled selected-person sum. The R bridge
-applies the `N / m` factor once.
+The R package includes a Stan model for the OMRF that supports observation subsampling.
+The model can evaluate the full pseudolikelihood, the prior alone, or the pseudolikelihood contributions for a selected subset of participants through the functions `pdmp_get_subsample_size()` and `pdmp_get_subsample_index()`.
+We compile it using `compile_pdmp_stan_model()` and use `omrf_residual_envelope()` to construct the bounds needed for thinning.
+The `stan_subsampling()` specification brings together the batch size, prior-only data, envelope and anchor.
 
 ```r
 library(PDMPSamplersR)
@@ -93,16 +103,13 @@ stopifnot(check$selected_scale == N,
           check$residual_rate <= check$envelope_rate * (1 + 1e-10) + 1e-10)
 ```
 
-The envelope is certified for every grid cell; a finite diagnostic is useful
-for inspecting one position and subset, but is not the proof of domination.
-The selected likelihood gradient is retained for reflection, and each later
-proposal draws a new person.
+We can use `stan_subsampling_diagnostics()` to inspect the residual gradient and its bound for a particular position, velocity and participant.
+The envelope construction provides a bound over the entire grid cell, and the sampler uses the selected gradient for the corresponding reflection.
 
 ::: details Check the selected likelihood gradient
 
-The R implementation below evaluates the person pseudolikelihood directly,
-then compares a finite-difference gradient for person 5 with the Stan subset
-hook. It also checks the decomposition and the anchor identity.
+The R implementation below evaluates the person pseudolikelihood directly, then compares a finite-difference gradient for person 5 with the Stan subset hook.
+It also checks the decomposition and verifies that the estimate equals the full gradient at the anchor.
 
 ```r
 edges <- rbind(c(1L, 2L), c(1L, 3L), c(2L, 3L))
@@ -155,8 +162,10 @@ stopifnot(isTRUE(all.equal(anchor_check$subsampled_gradient,
 
 :::
 
-The original vignette runs three full and three subsampled chains and compares
-means relative to Monte Carlo error. Here is the corresponding fit code:
+We fit the model twice, once using full gradients and once using our subsampling specification.
+We use a spike-and-slab prior for the three interactions, with a Gaussian slab with standard deviation 0.5 and a beta-binomial model prior with hyperparameters 1 and 4.
+All six category parameters remain active.
+We run three independent chains for each method and compare the posterior means from the two sets of chains.
 
 ```r
 slab <- dense_gaussian_slab(
@@ -183,8 +192,8 @@ cbind(full = rowMeans(full_means), subsampled = rowMeans(subsampled_means))
 
 ::: details Compare replicated fits and inspect cost counters
 
-These checks use the three fits in each list. The mean difference is scaled
-by the larger of within-chain and between-chain Monte Carlo uncertainty.
+These checks use the three fits in each list.
+The mean difference is scaled by the estimated Monte Carlo uncertainty, taking both within-chain and between-chain variation into account.
 
 ```r
 replicated_summary <- function(fits) {
@@ -220,20 +229,18 @@ for (fit in subsampled) {
 }
 ```
 
-The full-data gradient calls recorded during initialization prepare the
-anchor. The retained phase makes none; each residual oracle call evaluates
-exactly one selected person here.
+The full-data gradient calls recorded during initialization prepare the anchor.
+In the retained run, the sampler only evaluates the residual gradients of selected participants, one participant per batch in this example.
 
 :::
 
 == Julia
 
-### A native person oracle
+### A control variate in Julia
 
-Here the person pseudolikelihood is written in Julia. The six thresholds
-occupy `q[1:6]`; the three edge interactions occupy `q[7:9]` in edge order
-`(1,2)`, `(1,3)`, `(2,3)`. The prior matches the Stan model: logit-scale beta
-priors for thresholds and `Normal(0, 0.5)` for interactions.
+We first define the log pseudolikelihood of a single participant and the log prior density.
+The first six elements of `q` are the category parameters, and the last three are the interactions for the item pairs `(1,2)`, `(1,3)`, and `(2,3)`.
+The prior matches the Stan model, with logit-transformed beta priors for the category parameters and independent normal priors with standard deviation 0.5 for the interactions.
 
 ```julia
 using PDMPSamplers, LinearAlgebra, ForwardDiff, Statistics
@@ -265,14 +272,14 @@ function prior_logdensity(q)
 end
 ```
 
-To form the control variate, add the full selected-person gradient at the
-anchor to the exact prior gradient. A selected batch contributes the change
-in person gradient since the anchor. The per-person envelope below uses a
-simple conservative bound: each node's softmax Hessian has operator norm at
-most `33` for this data domain (`x[j] ∈ 0:2`), so the three node
-conditionals together have norm at most `99`. The linear interaction term has
-zero Hessian. A weight of `100` bounds each person's gradient change by
-`100 * norm(q - anchor)`.
+As in the logistic regression example, we compute the full pseudolikelihood gradient at the anchor once and thereafter only compute the difference between the gradient at the current position and the anchor for the selected participants.
+The prior gradient is evaluated exactly.
+
+We also need a bound on these differences for each participant.
+For the response categories in this example, each item's conditional log probability has a Hessian with operator norm bounded by 33, so the three terms together have norm bounded by 99.
+The remaining linear terms contribute zero curvature.
+A weight of 100 therefore gives a conservative upper bound on the magnitude of the change in each person's gradient per unit distance from the anchor.
+`TrajectoryResidualEnvelope` combines these weights with the distance to the anchor and the velocity along the trajectory to produce the event-rate bounds.
 
 ```julia
 anchor = zeros(9)
@@ -292,11 +299,7 @@ function residuals!(out, q, subset, anchor)
 end
 
 weights = fill(100.0, 1, N)
-envelope = SeparableResidualEnvelope(weights,
-    (out, state, flow, t) -> begin
-        speed = norm(state.ξ.θ)
-        out[1] = speed * (norm(state.ξ.x - anchor) + speed * t)
-    end; certified_affine=true)
+envelope = TrajectoryResidualEnvelope(weights, anchor)
 cv = SubsampledControlVariate(
     deterministic!, residuals!, envelope, anchor, 1;
     deterministic_hvp! = (out, q, v) ->
@@ -304,15 +307,14 @@ cv = SubsampledControlVariate(
 )
 model = PDMPModel(9, cv)
 flow = ZigZag(9)
-fit = pdmp_sample(copy(anchor), flow, model, GridThinningStrategy(),
-                  0.0, 300.0; seed=901, progress=false)
+fit = pdmp_sample(model, flow, GridThinningStrategy();
+                  x0=anchor, T=300.0, seed=901, progress=false)
 (mean = mean(fit), ess = ess(fit))
 ```
 
-This Julia construction uses a first-order control variate; the R OMRF
-envelope uses a tighter analytic Hessian control variate. Both target the same
-all-active posterior. To add dependent slab selection in Julia, use the same
-person likelihood with a full-gradient target:
+The first-order control variate above samples the posterior conditional on all interactions being included.
+The R OMRF envelope also uses a Hessian control variate to reduce the variance further.
+We can use the same pseudolikelihood to perform sticky variable selection in Julia using full gradients.
 
 ```julia
 using ADTypes
@@ -330,15 +332,16 @@ flow = ZigZag(9)
 clock = default_aggregate_unstick_clock(slab, prior, flow)
 can_stick = BitVector([falses(6); trues(3)])
 alg = AggregateSticky(GridThinningStrategy(), clock, can_stick)
-sticky_fit = pdmp_sample(9, flow, sticky_model, alg, 0.0, 300.0;
+sticky_fit = pdmp_sample(sticky_model, flow, alg; T=300.0,
                          seed=901, progress=false)
 inclusion_probs(sticky_fit)[beta]
 ```
 
 ::::
 
-The R example additionally combines subsampling with dependent slab selection
-through its custom Stan bridge. There is currently no corresponding public
-Julia composition for that combined workflow; use the R interface for it.
-The [general subsampling guide](../subsampling.md) explains the envelope
-requirements with a smaller Julia example.
+## Interpreting the results
+
+For the sticky fits, the posterior inclusion probabilities of the interactions tell us how much posterior probability is assigned to each network edge being present.
+The combined subsampling and dependent slab selection workflow is available through the R Stan interface.
+For a real questionnaire data set, the usefulness of subsampling depends on the number of participants, the concentration of the posterior around the anchor, and the cost of the per-participant gradients.
+The small data set here is intended to illustrate the workflow, and the full-gradient fits provide a reference for checking the subsampled estimates.
