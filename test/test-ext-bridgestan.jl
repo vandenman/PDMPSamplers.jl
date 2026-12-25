@@ -57,6 +57,31 @@ else
             model = PDMPModel(stan_file, data_file)
             @test model.hvp === nothing
 
+            @testset "Structured Stan data" begin
+                file = joinpath(model_dir, "structured_data.stan")
+                write(file, """
+                data {
+                    matrix[2, 3] X;
+                    array[2, 3, 4] real A;
+                    array[1] int flags;
+                }
+                parameters { real x; }
+                model { x ~ normal(X[2, 1] + A[1, 2, 3] + flags[1], 1); }
+                """)
+                X = [1.0 2.0 3.0; 4.0 5.0 6.0]
+                A = reshape(collect(1.0:24.0), 2, 3, 4)
+                data = (X=X, A=A, flags=[true])
+                expected = 0.5 - (X[2, 1] + A[1, 2, 3] + 1)
+                for input in (data, Dict("X" => X, "A" => A, "flags" => [true]))
+                    structured = PDMPModel(file, input; hvp=true, warn=false)
+                    @test structured.d == 1
+                    out = zeros(1)
+                    PDMPSamplers.compute_gradient!(structured.grad, [0.5], out)
+                    @test out[1] ≈ expected
+                    @test structured.hvp([0.5], [2.0]) ≈ [2.0]
+                end
+            end
+
             alg = GridThinningStrategy()
 
             flow = ZigZag(d)
@@ -198,6 +223,42 @@ else
                 sample_cov_hvp = cov(trace_hvp)
                 @test norm(sample_mean_hvp - μ) < 0.5
                 @test norm(sample_cov_hvp - Σ) < 0.75
+            end
+
+            @testset "Constrained parameters are sampled unconstrained" begin
+                # λ ~ gamma(2, 1), y ~ poisson(λ): λ | y ~ gamma(2 + Σy, 1 + n).
+                # On η = log λ: -log p(η) = -(2 + Σy) η + (1 + n) exp(η) + const.
+                y_counts = [3, 1, 4, 1, 5, 2]
+                a_post = 2 + sum(y_counts)
+                b_post = 1 + length(y_counts)
+                pg_stan_file = joinpath(model_dir, "poisson_gamma.stan")
+                pg_data_file = joinpath(model_dir, "poisson_gamma.json")
+                write(pg_stan_file, """
+                data {
+                    int<lower=0> N;
+                    array[N] int<lower=0> y;
+                }
+                parameters {
+                    real<lower=0> lambda;
+                }
+                model {
+                    lambda ~ gamma(2, 1);
+                    y ~ poisson(lambda);
+                }
+                """)
+                JSON.json(pg_data_file, Dict("N" => length(y_counts), "y" => y_counts))
+                pg_model = PDMPModel(pg_stan_file, pg_data_file)
+                @test pg_model.d == 1
+
+                g = zeros(1)
+                PDMPSamplers.compute_gradient!(pg_model.grad, [-3.0], g)
+                @test g[1] ≈ -a_post + b_post * exp(-3.0)
+
+                chains = pdmp_sample([0.0], ZigZag(1), pg_model, GridThinningStrategy(), 0.0, 20_000.0;
+                    seed=1, progress=false)
+                λ_draws = exp.(Matrix(PDMPDiscretize(chains, 0.5)))
+                @test mean(λ_draws) ≈ a_post / b_post rtol=0.05
+                @test std(λ_draws) ≈ sqrt(a_post) / b_post rtol=0.1
             end
 
             @testset "brms diamonds support-boundary regression" begin

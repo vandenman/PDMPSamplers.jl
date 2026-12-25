@@ -237,6 +237,10 @@ function DampedHCVResidualEnvelope(first_order_weights::AbstractVector,
         component_cell_scales! = scales)
 end
 
+abstract type AbstractSubsamplingDesign end
+struct UniformSubsamplingDesign <: AbstractSubsamplingDesign end
+
+
 """
     SubsampledControlVariate(deterministic_gradient!, residual_oracle, envelope,
                          anchor, m; deterministic_hvp! = nothing,
@@ -256,10 +260,6 @@ type stable. Changing envelope `weights`
 requires reconstructing the envelope because `totals` and `alias_tables` are
 derived from them.
 """
-abstract type AbstractSubsamplingDesign end
-struct UniformSubsamplingDesign <: AbstractSubsamplingDesign end
-
-
 mutable struct SubsampledControlVariate{F,O,E<:AbstractResidualEnvelope,H,R,D<:AbstractSubsamplingDesign} <: GlobalGradientStrategy
     deterministic_gradient!::F
     residual_oracle::O

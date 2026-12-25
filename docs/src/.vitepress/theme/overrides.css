@@ -1,0 +1,23 @@
+/* The full search field returns once there is room for it in the header.
+   Phones already use the native VitePress compact header and navigation menu. */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .VPNavBar .VPNavBarSearch {
+    padding-left: 12px;
+  }
+
+  .VPNavBarSearch .DocSearch-Button {
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .VPNavBarSearch .DocSearch-Button-Placeholder,
+  .VPNavBarSearch .DocSearch-Button-Keys {
+    display: none;
+  }
+
+  .VPNavBarSearch .DocSearch-Search-Icon {
+    top: 0;
+    margin-right: 0;
+  }
+}
