@@ -15,6 +15,12 @@ if [[ ! -f "$r_source/DESCRIPTION" ]]; then
     echo "Pass the PDMPSamplersR checkout path, or set PDMPSAMPLERS_R_SOURCE." >&2
     exit 1
 fi
+# Prepare the dependencies JuliaCall imports before the R package can initialize.
+docs_examples_r_home="$("$rscript" --vanilla -e 'cat(R.home())')"
+R_HOME="$docs_examples_r_home" "$julia" --startup-file=no --project="$docs_dir/examples" -e '
+    using Pkg
+    Pkg.instantiate()
+'
 export RENV_PROFILE=examples
 export RENV_CONFIG_AUTO_SNAPSHOT=FALSE
 export PDMPSAMPLERS_DOCS_JULIA_BINDIR

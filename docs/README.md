@@ -75,11 +75,10 @@ R example, regenerate its output:
 docs/update-examples.sh /path/to/PDMPSamplersR
 ```
 
-This restores the separate `examples` renv profile, installs the checked-out
-R interface into that profile's library, executes the examples with knitr,
-and checks their estimated means and covariances. Commit the updated files
-in `docs/examples/output/` with the example changes. Ordinary local builds
-do not need the sampler runtime dependencies.
+This prepares the Julia project in `docs/examples/` and restores the separate `examples` renv profile.
+It installs the checked-out R interface into that profile's library, executes the examples with knitr, and checks their estimated means and covariances.
+Commit the updated files in `docs/examples/output/` with the example changes.
+Ordinary local builds do not need the sampler runtime dependencies.
 
 CI always runs this command before building, so the published site shows
 output from the examples executed in that CI run. To update the examples

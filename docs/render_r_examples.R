@@ -6,9 +6,11 @@ if (length(args) != 1L) stop("Usage: Rscript docs/render_r_examples.R /path/to/P
 script <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
 docs <- dirname(normalizePath(script))
 r_source <- normalizePath(args[[1L]], mustWork = TRUE)
+julia_project <- file.path(docs, "examples")
 Sys.setenv(RENV_PROJECT = docs, RENV_PROFILE = "examples",
            RENV_PATHS_LIBRARY = file.path(docs, "renv", "library"),
-           RENV_CONFIG_AUTO_SNAPSHOT = "FALSE")
+           RENV_CONFIG_AUTO_SNAPSHOT = "FALSE",
+           JULIA_PROJECT = julia_project)
 source(file.path(docs, "renv", "activate.R"))
 renv::restore(prompt = FALSE)
 
@@ -19,7 +21,7 @@ status <- system2(file.path(R.home("bin"), "R"), c(
   "CMD", "INSTALL", shQuote(paste0("--library=", library)), shQuote(r_source)
 ))
 if (status != 0L) stop("Failed to install the local R interface")
-options(digits = 5, pdmpsamplersr_config_julia_project_dir = docs)
+options(digits = 5, pdmpsamplersr_config_julia_project_dir = julia_project)
 julia_home <- Sys.getenv("PDMPSAMPLERS_DOCS_JULIA_BINDIR")
 if (nzchar(julia_home)) options(JULIA_HOME = julia_home)
 
